@@ -92,7 +92,7 @@ struct PickerScratch {
 //   weight_obj != 0  slots: [weighted-WP+0, ..., +(N-2), pure WP]
 //
 // Lowest-index successful attempt wins. Big graphs (N+M ≥ 500) race
-// the attempts in parallel on the pool; small graphs run them
+// the attempts on the pool, whatever its size; small graphs run them
 // serially.
 //
 // Side effects: writes the winning coloring into ``colors_`` and the
@@ -104,7 +104,8 @@ struct PickerScratch {
 // ``src_idx_`` / ``dst_idx_`` its M edges, ``colors_`` receives one
 // color (1..n_used) per vertex, ``last_n_conflicts_`` the number of
 // edges left monochromatic (0 for a proper coloring). ``pool_`` may be
-// a single-thread pool; ``n_threads_`` is its participant count.
+// a single-thread pool. The last argument, its thread count, no longer
+// affects the search; it stays so existing C++ callers still compile.
 inline int pick_coloring(int32_t N, int32_t M, int n_colors,
                          int max_depth, int rand_period,
                          int color_mode, int ndim, bool wrap,
@@ -118,7 +119,7 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors,
                          std::vector<uint8_t>& colors_,
                          int& last_n_conflicts_,
                          PickerScratch& scratch,
-                         ForkJoinPool* pool_, int n_threads_) {
+                         ForkJoinPool* pool_, int /*n_threads*/) {
     validate_coloring_budget(n_colors, max_depth);
     auto& per_attempt_colors_ = scratch.per_attempt_colors_;
     auto& per_attempt_ok_ = scratch.per_attempt_ok_;
@@ -126,16 +127,17 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors,
     const int64_t max_iter = std::max<int64_t>(
         static_cast<int64_t>(indices_.size()) +
         static_cast<int64_t>(indptr_.size()), 512);
-    // color_mode: -1 = auto (threshold-based), 0 = forced serial,
-    // 1 = forced parallel. Auto threshold tuned on M2 / 20-thread
-    // ForkJoinPool: below ~500 edges the BFS finishes in <100 µs and
-    // dispatch overhead eats the win.
-    bool color_parallel;
-    if (color_mode == 0) color_parallel = false;
-    else if (color_mode == 1) color_parallel = (n_threads_ > 1);
-    else color_parallel = (n_threads_ > 1) &&
-        (static_cast<int64_t>(N) + M >= 500);
-    if (color_parallel) {
+    // color_mode: -1 = auto (threshold-based), 0 = plain serial attempts,
+    // 1 = always race. Below ~500 vertices plus edges the BFS finishes in
+    // under 100 us and dispatch overhead eats the win.
+    //
+    // The race also runs on a one-thread pool, one slot after another. The
+    // thread count must not choose the algorithm: the serial attempts have
+    // no tabu or exact search until all 16 have failed, which on some
+    // images is ten times slower and gives a different coloring.
+    const bool race = color_mode == 1 ||
+        (color_mode != 0 && static_cast<int64_t>(N) + M >= 500);
+    if (race) {
         per_attempt_colors_.resize(attempts_per_n);
         per_attempt_ok_.assign(attempts_per_n, 0);
     }
@@ -186,7 +188,7 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors,
                             expanded_palette.data() + c * (cur_n + 1));
             attempt_palette = expanded_palette.data();
         }
-        if (color_parallel) {
+        if (race) {
             const int local_cur_n = cur_n;
             const int local_depth = depth;
             const int32_t* ip = indptr_.data();
@@ -509,7 +511,7 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors,
             // allowing temporary conflict increases to escape.
             // Cost is bounded to one tabucol call per ncolor.label
             // — fast graphs never hit this branch.
-            if (color_parallel) {
+            if (race) {
                 // Parallel path doesn't auto-update colors_ on
                 // failure; pull in the attempt with fewest
                 // conflicts (one of them must be sized N since

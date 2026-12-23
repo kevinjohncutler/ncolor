@@ -72,6 +72,19 @@ inline void validate_neighbor_radius(int radius) {
         throw std::invalid_argument("neighbor radius must be <= 127");
 }
 
+// First slot to try for a packed ``(lo << 32) | hi`` pair key.
+//
+// The table size is a power of two, so the slot comes from the low bits,
+// and the low 32 bits of the product depend only on ``hi``. Folding the
+// high half in is what makes ``lo`` count. Without it every neighbor of
+// one high-numbered region starts at the same slot, and a region that
+// touches thousands of cells turns each insert into a walk over all of
+// them.
+inline uint64_t ht_slot(uint64_t key, uint64_t mask) {
+    const uint64_t h = key * HT_HASH_MUL;
+    return (h ^ (h >> 32)) & mask;
+}
+
 // Bounded linear probe. Returns the slot index holding ``key`` (an
 // existing match or the first EMPTY slot to claim), or ``ht_mask + 1``
 // when the table is COMPLETELY full and ``key`` is absent.
@@ -87,7 +100,7 @@ inline void validate_neighbor_radius(int radius) {
 // edge is recovered. The common case (a few probes into a sub-50%-full
 // table) costs one extra comparison per probe.
 inline uint64_t ht_probe(const uint64_t* ht, uint64_t ht_mask, uint64_t key) {
-    uint64_t h = (key * HT_HASH_MUL) & ht_mask;
+    uint64_t h = ht_slot(key, ht_mask);
     for (uint64_t p = 0; p <= ht_mask; ++p) {
         if (ht[h] == HT_EMPTY || ht[h] == key) return h;
         h = (h + 1) & ht_mask;
@@ -408,7 +421,7 @@ struct GrowTable {
 // table always has an empty slot (occ <= limit = size / 2).
 inline void grow_table_insert(uint64_t* h, uint64_t mask, uint64_t& occ,
                               uint64_t limit, uint64_t key) {
-    uint64_t i = (key * HT_HASH_MUL) & mask;
+    uint64_t i = ht_slot(key, mask);
     for (;;) {
         const uint64_t v = h[i];
         if (v == key) return;

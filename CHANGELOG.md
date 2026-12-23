@@ -5,6 +5,33 @@ All notable changes to ncolor are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- One thread runs the same coloring search as several threads. It used to
+  run a different one, so `label` could color an image differently on one
+  thread. All 22 benchmark images now get the same coloring at 1 and 8
+  threads. Graphs hard enough to reach the search's time limits can still
+  differ.
+
+### Performance
+
+Measured against 2.3.0 on an Apple M1 Ultra and an AMD Threadripper PRO
+3995WX.
+
+- The adjacency hash uses both labels of a pair. It ignored the lower one,
+  so a region with a high label that touches many cells made every insert
+  walk past all of its neighbors. With 16,384 cells and the region around
+  them numbered last, `label` on one thread drops from 1016 ms to 17 ms.
+- `expand_labels` and `label` sweep only the gaps between cells: up to
+  2.2x faster expansion on one thread for densely packed images, and no
+  change on sparse ones.
+- On one thread, images that need a deeper color search are much faster:
+  two of the 22 benchmark images went from 164 to 13 ms and from 203 to
+  45 ms. Abstract graphs that reach the time limits take up to 1.6x as
+  long.
+
 ## [2.3.0] - 2026-09-27
 
 ### Added

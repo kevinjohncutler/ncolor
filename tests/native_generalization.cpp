@@ -1,4 +1,5 @@
 // Native contracts: allocation, exact wide envelopes, and weighted reducers.
+#include <algorithm>
 #include <cassert>
 #include <cstdlib>
 #include <map>
@@ -692,7 +693,90 @@ static void check_growing_dual_tables(ForkJoinPool& pool) {
     }
 }
 
+// Slots must depend on both labels of a pair. One region touching thousands
+// of cells is the case that used to send every key to a single slot.
+static void check_pair_slots_spread() {
+    constexpr uint64_t mask = (uint64_t{1} << 14) - 1;
+    constexpr int keys = 4096;
+    for (uint64_t hub : {uint64_t{1}, uint64_t{5000}, uint64_t{2000000000}}) {
+        for (bool hub_is_high : {false, true}) {
+            std::vector<uint8_t> used(mask + 1, 0);
+            int distinct = 0;
+            for (uint64_t other = 1; other <= keys; ++other) {
+                const uint64_t key = hub_is_high ? (other << 32) | hub : (hub << 32) | other;
+                uint8_t& slot = used[ht_slot(key, mask)];
+                distinct += !slot;
+                slot = 1;
+            }
+            // Random placement would fill about 3600 of the 16384 slots.
+            assert(distinct > keys / 2);
+        }
+    }
+}
+
+// Splitting a line at its solid pixels must not change labels or distances.
+template <bool Contig, bool Barrier>
+static void check_gap_sweep() {
+    std::mt19937 rng(11);
+    const int64_t stride = Contig ? 1 : 3;
+    for (int trial = 0; trial < 4000; ++trial) {
+        const int64_t n = 1 + rng() % 90;
+        std::vector<int32_t> lbl(n * stride, 0), dist(n * stride, 0);
+        const unsigned solid = rng() % 11;
+        for (int64_t i = 0; i < n;) {
+            const int64_t run = 1 + rng() % 8;
+            const bool on = rng() % 10 < solid;
+            const int32_t id = 1 + static_cast<int32_t>(rng() % 5);
+            for (int64_t k = 0; k < run && i < n; ++k, ++i) {
+                const unsigned kind = rng() % 4;
+                int32_t& l = lbl[i * stride];
+                int32_t& d = dist[i * stride];
+                if (on) { l = id; d = 0; }
+                else if (Barrier && kind == 0) { l = 0; d = INT32_MIN; }
+                else if (kind == 1) { l = 0; d = INT32_MAX / 4; }
+                else { l = id; d = 1 + static_cast<int32_t>(rng() % 400); }
+            }
+        }
+        auto ref_lbl = lbl, ref_dist = dist;
+        EnvelopeScratch s;
+        s.resize(static_cast<size_t>(n) + 1);
+        envelope_pass_row_impl<false, Contig, Barrier>(ref_lbl.data(), ref_dist.data(), n, stride,
+            s.v.data(), s.lblstk.data(), s.g.data(), s.z.data(), s.vd.data(), s.vd_sq.data());
+        envelope_row_gaps<Contig, Barrier>(lbl.data(), dist.data(), n, stride,
+            s.v.data(), s.lblstk.data(), s.g.data(), s.z.data(), s.vd.data(), s.vd_sq.data());
+        assert(lbl == ref_lbl);
+        assert(dist == ref_dist);
+    }
+}
+
+// The first pass is the same envelope with every seed at distance zero.
+static void check_first_pass_row() {
+    std::mt19937 rng(12);
+    for (int trial = 0; trial < 4000; ++trial) {
+        const int64_t n = 1 + rng() % 90;
+        const unsigned density = 1 + rng() % 10;
+        std::vector<int32_t> lbl(n), dist(n, 7);
+        for (auto& l : lbl) l = rng() % 10 < density ? 1 + static_cast<int32_t>(rng() % 5) : 0;
+        std::vector<int32_t> ref_lbl(lbl), ref_dist(n, 0);
+        const bool empty = std::count(lbl.begin(), lbl.end(), 0) == n;
+        EnvelopeScratch s;
+        s.resize(static_cast<size_t>(n) + 1);
+        envelope_pass_row_impl<false, true>(ref_lbl.data(), ref_dist.data(), n, 1,
+            s.v.data(), s.lblstk.data(), s.g.data(), s.z.data(), s.vd.data(), s.vd_sq.data());
+        if (empty) ref_dist.assign(n, INT32_MAX / 4);
+        envelope_pass0_row(lbl.data(), dist.data(), n);
+        assert(lbl == ref_lbl);
+        assert(dist == ref_dist);
+    }
+}
+
 int main() {
+    check_pair_slots_spread();
+    check_gap_sweep<true, false>();
+    check_gap_sweep<true, true>();
+    check_gap_sweep<false, false>();
+    check_gap_sweep<false, true>();
+    check_first_pass_row();
     check_byte_formatting();
     check_cast_sign_reduction<int32_t>();
     check_cast_sign_reduction<int64_t>();

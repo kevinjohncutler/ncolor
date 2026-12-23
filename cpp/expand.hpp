@@ -337,12 +337,42 @@ inline void envelope_pass_row_impl(
     }
 }
 
+// Bounded sweep that only visits the gaps between solid runs.
+//
+// A pixel at distance 0 is its own nearest seed, and it beats every seed on
+// its far side for all pixels on its near side: (i - s)^2 > (i - a)^2 when
+// s < a < i. The line therefore splits at those pixels, and each gap needs an
+// envelope over its own pixels and the two solid ones that bound it. Runs of
+// foreground cost one compare per pixel. The periodic sweep does not split
+// this way without unrolling the line, so it keeps the full envelope.
+template <bool Contig, bool Barrier>
+inline void envelope_row_gaps(
+        int32_t* lbl, int32_t* dist, int64_t N, int64_t stride,
+        int32_t* v, int32_t* lblstk, int32_t* g, double* z,
+        double* vd, double* vd_sq) {
+    auto solid = [&](int64_t i) {
+        if constexpr (Contig) return dist[i] == 0 && lbl[i] != 0;
+        else return dist[i * stride] == 0 && lbl[i * stride] != 0;
+    };
+    int64_t i = 0;
+    for (;;) {
+        while (i < N && solid(i)) ++i;
+        if (i == N) return;
+        const int64_t begin = i ? i - 1 : 0;
+        while (i < N && !solid(i)) ++i;
+        const int64_t end = i < N ? i + 1 : N;
+        envelope_pass_row_impl<false, Contig, Barrier>(
+            lbl + begin * stride, dist + begin * stride, end - begin, stride,
+            v, lblstk, g, z, vd, vd_sq);
+    }
+}
+
 inline void envelope_pass_row(
         int32_t* lbl, int32_t* dist, int64_t N, int64_t stride,
         int32_t* v, int32_t* lblstk, int32_t* g, double* z,
         double* vd, double* vd_sq) {
-    if (stride == 1) envelope_pass_row_impl<false, true >(lbl, dist, N, 1,      v, lblstk, g, z, vd, vd_sq);
-    else             envelope_pass_row_impl<false, false>(lbl, dist, N, stride, v, lblstk, g, z, vd, vd_sq);
+    if (stride == 1) envelope_row_gaps<true,  false>(lbl, dist, N, 1,      v, lblstk, g, z, vd, vd_sq);
+    else             envelope_row_gaps<false, false>(lbl, dist, N, stride, v, lblstk, g, z, vd, vd_sq);
 }
 
 inline void envelope_pass_row_wrap(
@@ -374,59 +404,41 @@ struct EnvelopeScratch {
 
 // =============================================================================
 
-// Pass-0 fast path (sparse first-axis input, all seeds have dist=0).
+// Pass-0 fast path (first-axis input, all seeds have dist=0).
 //
-// On the first axis, every nonzero pixel is a "seed" with dist=0. The
-// parabolic envelope of zero-height parabolas at positions s_k reduces to
-// the simple midpoint Voronoi: pixel i belongs to seed s_k where
-// ``(s_k + s_{k+1})/2 <= i < (s_{k+1} + s_{k+2})/2``. No FP division, no
-// stack management — just collect seeds, then walk midpoints. This is
-// the optimization edt uses to skip the full envelope build on the first
-// axis. For sparse inputs (typical ncolor case where most pixels are bg),
-// the seed list per row is tiny and the per-row work is O(N + n_seeds).
+// On the first axis every nonzero pixel is a seed with dist=0, so it keeps
+// its label and only the gaps need work. The envelope of zero-height
+// parabolas at the two ends of a gap is their midpoint: no FP division and
+// no stack. This is the optimization edt uses to skip the full envelope
+// build on the first axis.
 //
 // In-place: reads `lbl[i]` (nonzero = seed), writes `lbl[i]` (nearest
 // seed's label) and `dist[i]` (squared distance). Initial dist values
 // are ignored (they get overwritten).
-inline void envelope_pass0_row(
-        int32_t* lbl, int32_t* dist, int64_t N,
-        int32_t* seeds, int32_t* lbl_save) {
-    // Collect seed positions; copy original labels (we overwrite lbl as we go).
-    int32_t n_seeds = 0;
-    for (int64_t i = 0; i < N; ++i) {
-        if (lbl[i] != 0) {
-            seeds[n_seeds] = static_cast<int32_t>(i);
-            lbl_save[n_seeds] = lbl[i];
-            ++n_seeds;
-        }
-    }
-    if (n_seeds == 0) {
-        // All-zero row: no seeds means the algorithm propagates "no label"
-        // to phase-2 of the next axis. Fill with 0 / large dist.
-        std::memset(lbl, 0, N * sizeof(int32_t));
-        for (int64_t i = 0; i < N; ++i) dist[i] = INT32_MAX / 4;
+inline void envelope_pass0_row(int32_t* lbl, int32_t* dist, int64_t N) {
+    int64_t i = 0;
+    while (i < N && lbl[i] == 0) ++i;
+    if (i == N) {
+        // No seeds: leave "no label" and a large distance for the next axis.
+        for (int64_t j = 0; j < N; ++j) dist[j] = INT32_MAX / 4;
         return;
     }
-    // Per-segment fill: for each consecutive seed pair (k, k+1), the midpoint
-    // ceil((s_k + s_{k+1}) / 2) is the first index that snaps to seed k+1
-    // (non-strict ``2*i >= s_k + s_{k+1}`` matches the integer envelope).
-    // Within each segment seeds[k] and lbl_save[k] are constant, so we can
-    // vectorize the (di*di + 0) write via envelope_fill_simd.
-    int64_t i_start = 0;
-    for (int32_t k = 0; k < n_seeds; ++k) {
-        int64_t i_end;
-        if (k + 1 == n_seeds) {
-            i_end = N;
-        } else {
-            const int32_t mid_sum = seeds[k] + seeds[k + 1];
-            // i_end = smallest i with 2*i >= mid_sum  =  ceil(mid_sum / 2).
-            const int64_t mid_ceil = (static_cast<int64_t>(mid_sum) + 1) >> 1;
-            i_end = mid_ceil > N ? N : mid_ceil;
+    std::memset(dist, 0, static_cast<size_t>(N) * sizeof(int32_t));
+    if (i) envelope_fill_simd(lbl, dist, 0, i, lbl[i], /*g_j=*/0, static_cast<int32_t>(i));
+    for (;;) {
+        while (i < N && lbl[i] != 0) ++i;
+        if (i == N) return;
+        const int64_t left = i - 1;
+        while (i < N && lbl[i] == 0) ++i;
+        if (i == N) {
+            envelope_fill_simd(lbl, dist, left + 1, N, lbl[left], 0, static_cast<int32_t>(left));
+            return;
         }
-        if (i_end <= i_start) continue;
-        envelope_fill_simd(lbl, dist, i_start, i_end,
-                           lbl_save[k], /*g_j=*/0, seeds[k]);
-        i_start = i_end;
+        // First index that snaps to the right-hand seed. A tie goes right:
+        // 2*i >= left + right matches the integer envelope.
+        const int64_t mid = (left + i + 1) >> 1;
+        envelope_fill_simd(lbl, dist, left + 1, mid, lbl[left], 0, static_cast<int32_t>(left));
+        envelope_fill_simd(lbl, dist, mid, i, lbl[i], 0, static_cast<int32_t>(i));
     }
 }
 
@@ -445,18 +457,16 @@ inline void envelope_pass0(
         static_cast<size_t>(n_slices),
         static_cast<size_t>(N)));
     if (static_cast<int>(scratch.size()) < eff_threads) scratch.resize(eff_threads);
-    const size_t cap = static_cast<size_t>(N) + 1;
-    for (int t = 0; t < eff_threads; ++t) scratch[t].resize(cap);
+    // The kernel needs no scratch; this driver is used because it caps the
+    // number of participating workers at eff_threads.
 
     dispatch_parallel_with_scratch(pool, eff_threads,
         static_cast<size_t>(n_slices),
         static_cast<size_t>(eff_threads) * DISPATCH_CHUNKS_PER_THREAD,
         scratch,
-        [&](EnvelopeScratch& sc, size_t s0, size_t s1) {
-            int32_t* sp = sc.v.data();
-            int32_t* lp = sc.lblstk.data();
+        [&](EnvelopeScratch&, size_t s0, size_t s1) {
             for (size_t s = s0; s < s1; ++s) {
-                envelope_pass0_row(h_lbl + s * N, h_dist + s * N, N, sp, lp);
+                envelope_pass0_row(h_lbl + s * N, h_dist + s * N, N);
             }
         });
 }

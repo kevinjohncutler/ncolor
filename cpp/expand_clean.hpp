@@ -553,9 +553,9 @@ inline void envelope_pass_row_barrier(
         else envelope_pass_row_impl<true, false, true>(
             lbl, dist, N, stride, v, lblstk, g, z, vd, vd_sq);
     } else {
-        if (stride == 1) envelope_pass_row_impl<false, true, true>(
+        if (stride == 1) envelope_row_gaps<true, true>(
             lbl, dist, N, stride, v, lblstk, g, z, vd, vd_sq);
-        else envelope_pass_row_impl<false, false, true>(
+        else envelope_row_gaps<false, true>(
             lbl, dist, N, stride, v, lblstk, g, z, vd, vd_sq);
     }
 }

@@ -9,9 +9,9 @@ happened to finish first, so the same image came back with different
 thread. A search is now abandoned only once a lower-numbered one has
 won, which cannot change the answer.
 
-One thread is excluded on purpose: with a single thread the picker runs
-its sequential path (``color_mode``), which is a different algorithm,
-not a different schedule.
+One thread runs the same searches one after another. It used to run a
+different algorithm, which was slower on some images and colored them
+differently.
 """
 import threading
 
@@ -43,7 +43,7 @@ def _disks(seed, n=256, k=200):
 IMAGES = [_image(0), _image(1), _disks(2), _disks(3)]
 
 
-@pytest.mark.parametrize("n_threads", [2, 4])
+@pytest.mark.parametrize("n_threads", [1, 2, 4])
 def test_same_coloring_every_call(n_threads):
     eng = ncolor.Engine(n_threads=n_threads)
     for m in IMAGES:
@@ -53,10 +53,12 @@ def test_same_coloring_every_call(n_threads):
 
 
 def test_same_coloring_at_every_thread_count():
-    """Two engines of different widths agree exactly."""
-    a, b = ncolor.Engine(n_threads=2), ncolor.Engine(n_threads=4)
+    """Engines of different widths agree exactly."""
+    engines = [ncolor.Engine(n_threads=t) for t in (1, 2, 4)]
     for m in IMAGES:
-        assert np.array_equal(np.asarray(a.label(m)), np.asarray(b.label(m)))
+        first, *rest = [np.asarray(e.label(m)) for e in engines]
+        for other in rest:
+            assert np.array_equal(first, other)
 
 
 def test_same_coloring_while_the_machine_is_busy():
