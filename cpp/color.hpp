@@ -22,7 +22,7 @@ namespace ncolor_cpp {
 
 inline void validate_color_count(int n_colors) {
     if (n_colors < 1 || n_colors > 255)
-        throw std::invalid_argument("n_colors must be between 1 and 255");
+        throw std::invalid_argument("the number of colors (n) must be between 1 and 255");
 }
 
 inline void validate_coloring_budget(int n_colors, int max_depth) {

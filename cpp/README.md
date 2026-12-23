@@ -1,10 +1,18 @@
 # The C++ engine
 
-Everything in this directory except `binding.cpp` is header-only C++17
-with no dependency beyond the standard library. `binding.cpp` is the
-pybind11 module `ncolor._backend._impl`; the headers are the engine and
-can be used on their own from C++ (or wrapped for C, Rust, Julia, R, or
-a command-line tool) without Python anywhere in the picture.
+The engine is header-only C++17 with no dependency beyond the standard
+library. All behavior is in the headers: option defaults, checks, and
+every pipeline stage. Two thin files wrap it.
+
+| file | interface |
+|---|---|
+| `engine.hpp` | the classes `Solver` and `ExpandEngine`, for C++ |
+| `ncolor_c.h`, `ncolor_c.cpp` | C, for any language that can call C. `js/build.sh` compiles this to WebAssembly |
+| `binding.cpp` | the pybind11 module `ncolor._backend._impl` |
+
+A new option goes into the engine's option struct, then gets one line in
+each of the two wrappers. `tests/test_interfaces.py` holds the interfaces
+to identical output.
 
 ## Using it without Python
 
@@ -14,10 +22,15 @@ c++ -std=c++17 -O3 -pthread -march=native -I. example_standalone.cpp -o example_
 ./example_standalone
 ```
 
-[`example_standalone.cpp`](example_standalone.cpp) runs the whole
-pipeline on a synthetic image: connected components, Voronoi expansion,
-the adjacency scan, and the coloring picker. [`ncolor.hpp`](ncolor.hpp)
-includes every header; pick individual ones if you only need a kernel.
+[`example_standalone.cpp`](example_standalone.cpp) labels the blobs of a
+mask and colors them. [`ncolor.hpp`](ncolor.hpp) includes the kernels
+without the engine classes; pick individual headers if you only need one.
+
+For C or a foreign-function interface, build a shared library:
+
+```bash
+c++ -std=c++17 -O3 -pthread -shared -fPIC -I. ncolor_c.cpp -o libncolor.so
+```
 
 The pieces, in pipeline order:
 
@@ -32,6 +45,7 @@ The pieces, in pipeline order:
 | `color.hpp` | CSR construction, BFS / greedy coloring, repair, conflict check |
 | `picker.hpp` | the coloring picker: the race of strategies (`tabucol.hpp`, `bb_dsatur.hpp`, `hea.hpp`, `clique_lb.hpp`) that `label` and `color_graph` run |
 | `soft_color.hpp` | soft-constraint local search after the hard coloring |
+| `recolor.hpp` | carries an earlier coloring over to a changed graph, for time series and simulations |
 | `delete_spurs.hpp`, `delete_spurs_labels.hpp`, `fast_despur.hpp` | spur and thin-bridge removal |
 | `geometry.hpp`, `intrinsics.hpp` | Graph adjacency helpers; portable bit intrinsics |
 

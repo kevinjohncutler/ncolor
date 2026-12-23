@@ -11,8 +11,8 @@
  *     ncolor_cpp::ExpandBuffers bufs;
  *     ncolor_cpp::expand_labels_lp<2>(labels, labels, bufs, {H, W}, pool, 8);
  *
- * See example_standalone.cpp for the full pipeline (connected
- * components, adjacency, coloring) and README.md in this directory.
+ * These are the kernels. engine.hpp adds the classes that run the whole
+ * pipeline; see example_standalone.cpp and README.md in this directory.
  */
 
 #ifndef NCOLOR_HPP
@@ -32,6 +32,7 @@
 #include "connect.hpp"
 #include "color.hpp"
 #include "picker.hpp"
+#include "recolor.hpp"
 #include "soft_color.hpp"
 #include "delete_spurs.hpp"
 #include "delete_spurs_labels.hpp"

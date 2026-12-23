@@ -9,6 +9,7 @@ Sense-reversing centralized barrier with a wait-on-address idle path:
       - macOS:  ``__ulock_wait(UL_COMPARE_AND_WAIT, ...)``
       - Linux:  ``futex(FUTEX_WAIT_PRIVATE, ...)``
       - Windows:``WaitOnAddress``
+      - WebAssembly threads: ``emscripten_futex_wait`` (Atomics.wait)
     The last participant to arrive at the barrier wakes all sleeping
     workers via the matching wake primitive. Wake latency is ~µs on
     all platforms.
@@ -42,7 +43,11 @@ Rewritten by William Silversmith and Kevin Cutler, 2025-2026.
 #include "affinity.hpp"  // optional, opt-in CPU pinning (NCOLOR_PIN_THREADS)
 
 // ---- Platform wait-on-address primitives ---------------------------------
-#if defined(__APPLE__)
+#if defined(__EMSCRIPTEN__)
+  #include <emscripten/threading.h>
+  #include <climits>
+  #include <cmath>
+#elif defined(__APPLE__)
   // Darwin private but ABI-stable since macOS 10.12. Used by libc's
   // os_unfair_lock and friends. xnu source defines the codes; we
   // forward-declare here.
@@ -77,7 +82,9 @@ namespace ncolor_threadpool_detail {
 // Sleep until the value at *addr is no longer equal to ``expected``.
 // Spurious wake-ups are allowed; the caller must re-check the value.
 inline void wait_on_value(int* addr, int expected) {
-#if defined(__APPLE__)
+#if defined(__EMSCRIPTEN__)
+    emscripten_futex_wait(addr, static_cast<uint32_t>(expected), INFINITY);
+#elif defined(__APPLE__)
     __ulock_wait(FORKJOIN_UL_COMPARE_AND_WAIT,
                   reinterpret_cast<void*>(addr),
                   static_cast<uint64_t>(static_cast<uint32_t>(expected)),
@@ -97,7 +104,9 @@ inline void wait_on_value(int* addr, int expected) {
 
 // Wake every waiter on this address.
 inline void wake_all(int* addr) {
-#if defined(__APPLE__)
+#if defined(__EMSCRIPTEN__)
+    emscripten_futex_wake(addr, INT_MAX);
+#elif defined(__APPLE__)
     __ulock_wake(FORKJOIN_UL_COMPARE_AND_WAIT | FORKJOIN_ULF_WAKE_ALL,
                   reinterpret_cast<void*>(addr), 0);
 #elif defined(__linux__)

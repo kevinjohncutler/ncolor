@@ -4,19 +4,7 @@ Thin wrappers over the C++ Solver in :mod:`ncolor._backend`.
 """
 from __future__ import annotations
 
-import numpy as np
-
 from ._engines import _use
-from .format import format_labels, _compact_wide_labels
-
-
-def _validate_coloring_budget(n, max_depth):
-    n, max_depth = int(n), int(max_depth)
-    if not 1 <= n <= 255:
-        raise ValueError("n must be between 1 and 255")
-    if max_depth < 1:
-        raise ValueError("max_depth must be >= 1")
-    return n, max_depth
 
 
 def _get_solver():
@@ -187,7 +175,6 @@ def label(lab, n=4, conn=1, max_depth=30, expand=True,
     pass an ``(n+1) × (n+1)`` float array.
 
     """
-    n, max_depth = _validate_coloring_budget(n, max_depth)
     # A GeoDataFrame / GeoSeries / Shapely geometry would otherwise
     # become an object array and fail deep in the dtype dispatch.
     if hasattr(lab, "__geo_interface__") or (
@@ -196,81 +183,29 @@ def label(lab, n=4, conn=1, max_depth=30, expand=True,
             "ncolor.label colors a raster label image; for vector features "
             "(GeoDataFrame / GeoSeries / GeoJSON) use ncolor.geo.label().")
 
-    lab_arr = np.asarray(lab)
-
-    # Normalize weight_objective: accept str ("max"/"min"/"off") or int (+1/-1/0).
-    if isinstance(weight_objective, str):
-        wobj = {"max": 1, "max_contrast": 1, "sharp": 1,
-                "min": -1, "min_contrast": -1, "soft": -1,
-                "off": 0, "none": 0,
-                }.get(weight_objective.lower(), 0)
-    else:
-        wobj = int(weight_objective)
-
-    de_arr = None
-    if de_table is not None:
-        de_arr = np.ascontiguousarray(de_table, dtype=np.float64)
-
-    # weight_mode: which reducer over (d_i + d_j) the BFS uses as edge weight.
-    _WEIGHT_MODE = {"off": 0, "min": 1, "max": 2, "mean": 3,
-                    "count": 4, "harmonic": 5, "mean_inv": 6, "meaninv": 6}
-    if isinstance(weight_mode, str):
-        wmode_int = _WEIGHT_MODE.get(weight_mode.lower(), 1)
-    else:
-        wmode_int = int(weight_mode)
-
-    extra_arr = None
-    if extra_edges is not None:
-        extra_arr = _as_edge_array(extra_edges, "extra_edges")
-        if extra_arr.ndim != 2 or extra_arr.shape[1] != 2:
-            raise ValueError(
-                f"extra_edges must be an (E, 2) int array of 1-indexed "
-                f"cell-pair constraints; got shape {extra_arr.shape}")
-    soft_extra_arr = None
-    if soft_extra_edges is not None:
-        soft_extra_arr = _as_edge_array(soft_extra_edges, "soft_extra_edges")
-        if soft_extra_arr.ndim != 2 or soft_extra_arr.shape[1] != 2:
-            raise ValueError(
-                f"soft_extra_edges must be an (E, 2) int array of 1-indexed "
-                f"cell-pair preferences; got shape {soft_extra_arr.shape}")
-
-    call_kwargs = dict(
-        n_colors=int(n), max_depth=int(max_depth),
-        conn=int(conn), p=int(p), format_input=bool(format_input),
-        expand=bool(expand), out=out, wrap=bool(wrap),
-        first_seen=bool(first_seen),
-        weight_objective=wobj, de_table=de_arr,
-        weight_mode=wmode_int, extra_edges=extra_arr,
-        connect_radius=int(connect_radius),
-        min_contact=int(min_contact),
-        expand_mode=str(expand_mode),
-        soft_extra_edges=soft_extra_arr,
-        soft_conn=int(soft_conn),
-        soft_radius=int(soft_radius),
-        clean_mask=bool(clean_mask),
-        capture_stages=bool(verbose))
-    if _prepared is not None:
-        call_kwargs["_prepared"] = _prepared
     # The engine is held for the call and the accessor reads that follow,
     # since those report on its most recent call.
     with _use(_engine) as engine:
         solver = engine._solver
-        try:
-            out_array, n_used = solver.label(lab_arr, **call_kwargs)
-        except OverflowError:
-            # int64 / uint32 / uint64 / float input holding a value the
-            # int32 engine cannot represent. Rare, so it is handled off
-            # the fast path: compact the labels in numpy and go again.
-            lab_arr = _compact_wide_labels(lab_arr)
-            out_array, n_used = solver.label(lab_arr, **call_kwargs)
+        out, n_used = solver.label(
+            lab, n_colors=int(n), max_depth=int(max_depth),
+            conn=int(conn), p=int(p), format_input=bool(format_input),
+            expand=bool(expand), out=out, wrap=bool(wrap),
+            first_seen=bool(first_seen),
+            weight_objective=weight_objective, de_table=de_table,
+            weight_mode=weight_mode, extra_edges=extra_edges,
+            connect_radius=int(connect_radius),
+            min_contact=int(min_contact), expand_mode=str(expand_mode),
+            soft_extra_edges=soft_extra_edges, soft_conn=int(soft_conn),
+            soft_radius=int(soft_radius), clean_mask=bool(clean_mask),
+            capture_stages=bool(verbose), _prepared=_prepared)
         if _prepared is not None:
             return _prepared
         stages = solver.get_last_stages() if verbose else ()
         sv = solver.get_last_n_soft_violations() if verbose else 0.0
-        lut = solver.get_last_lut() if return_lut else None
+        lut = solver.get_last_lut() if return_lut or verbose else None
         conflicts = (solver.get_last_n_conflicts()
                      if (check_conflicts or return_conflicts) else 0)
-    out = out_array
 
     if verbose:
         # Stage-level diagnostic summary, from the timings the cpp solver
@@ -278,9 +213,8 @@ def label(lab, n=4, conn=1, max_depth=30, expand=True,
         # on stderr.
         import sys as _sys
         total = sum(ms for _, ms in stages) if stages else 0.0
-        _shape = "x".join(str(s) for s in lab_arr.shape)
-        _cells = int(lab_arr.max()) if lab_arr.size else 0
-        head = (f"[ncolor.label] ({_shape}, {_cells} cells)  n_used={n_used}"
+        _shape = "x".join(str(s) for s in out.shape)
+        head = (f"[ncolor.label] ({_shape}, {len(lut) - 1} cells)  n_used={n_used}"
                 f"  sv={int(sv)}  total={total:.1f} ms")
         breakdown = "  ".join(f"{name}={ms:.1f}" for name, ms in stages)
         _sys.stderr.write(head + "\n               " + breakdown + "\n")
@@ -341,10 +275,9 @@ def connected_components(mask, conn=None, _engine=None):
     Drop-in replacement for ``skimage.measure.label`` for callers that
     only need the labeled array, without the scikit-image dep.
     """
-    if conn is None:
-        conn = min(2, np.ndim(mask))
     with _use(_engine) as engine:
-        return engine._expand.connected_components(np.asarray(mask), conn=int(conn))
+        return engine._expand.connected_components(
+            mask, conn=None if conn is None else int(conn))
 
 
 def regionprops(labels, n_labels=0, _engine=None):
@@ -369,31 +302,6 @@ def regionprops(labels, n_labels=0, _engine=None):
     with _use(_engine) as engine:
         return engine._expand.regionprops(labels, int(n_labels))
 
-
-
-
-def _as_edge_array(edges, name):
-    """Cast an edge list to contiguous int32, refusing a silent wrap.
-
-    A vertex id at or above 2**31 would wrap on the cast and either turn
-    negative (dropped as invalid) or land on a different, in-range
-    vertex, which silently changes the graph that gets colored. Same
-    class of bug as the int32 label-image casts, and easy to hit by
-    passing 1-indexed label IDs from a large segmentation instead of
-    0-indexed vertices.
-    """
-    if edges is None:
-        return np.zeros((0, 2), dtype=np.int32)
-    arr = np.asarray(edges)
-    if arr.size:
-        if arr.dtype.kind not in "biuf":
-            raise ValueError(f"{name} must contain integer values")
-        if arr.dtype.kind == "f" and (
-                not np.isfinite(arr).all() or np.any(arr != np.trunc(arr))):
-            raise ValueError(f"{name} must contain finite integer values")
-        if arr.min() < -(2**31) or arr.max() > 2**31 - 1:
-            raise OverflowError(f"{name} contains ids outside int32")
-    return np.ascontiguousarray(arr, dtype=np.int32)
 
 
 def color_graph(edges, n_vertices=None, n=4, soft_edges=None, max_depth=30,
@@ -443,30 +351,11 @@ def color_graph(edges, n_vertices=None, n=4, soft_edges=None, max_depth=30,
     >>> len(set(colors.tolist()))          # a triangle needs three
     3
     """
-    n, max_depth = _validate_coloring_budget(n, max_depth)
-    edges_arr = _as_edge_array(edges, "edges")
-    if edges_arr.ndim != 2 or edges_arr.shape[1] != 2:
-        raise ValueError(
-            f"edges must be an (M, 2) int array of 0-indexed vertex pairs; "
-            f"got shape {edges_arr.shape}")
-    if n_vertices is None:
-        n_vertices = int(edges_arr.max()) + 1 if edges_arr.size else 0
-    if n_vertices < 0:
-        raise ValueError(f"n_vertices must be >= 0; got {n_vertices}")
-
-    soft_arr = None
-    if soft_edges is not None:
-        soft_arr = _as_edge_array(soft_edges, "soft_edges")
-        if soft_arr.ndim != 2 or soft_arr.shape[1] != 2:
-            raise ValueError(
-                f"soft_edges must be an (E, 2) int array of 0-indexed "
-                f"vertex pairs; got shape {soft_arr.shape}")
-
     with _use(_engine) as engine:
         solver = engine._solver
         colors, n_used = solver.color_graph(
-            edges_arr, int(n_vertices), n_colors=int(n),
-            max_depth=int(max_depth), soft_edges=soft_arr)
+            edges, None if n_vertices is None else int(n_vertices),
+            n_colors=int(n), max_depth=int(max_depth), soft_edges=soft_edges)
         conflicts = (solver.get_last_n_conflicts()
                      if (check_conflicts or return_conflicts) else 0)
     if check_conflicts and conflicts:

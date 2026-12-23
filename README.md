@@ -99,6 +99,10 @@ Pairs the filters reject become *soft* constraints: they still get different col
 colors = ncolor.color_graph(edges, n_vertices=len(nodes))   # 0-indexed pairs
 ```
 
+## Browsers, C, and C++
+
+The same engine compiles to WebAssembly with every tool included, so a page can color labels without a server, and a WebGPU path colors images that already live on the GPU. See [js/README.md](js/README.md). [cpp/ncolor_c.h](cpp/ncolor_c.h) is a C interface for other languages, and [cpp/README.md](cpp/README.md) covers use from C++.
+
 ## New in v2
 
 v2 is a complete C++ rewrite. With matched settings, `label` runs 6.3x to 25.3x faster than 1.5.3 on 4 workers and 2.7x to 7.3x faster on one across 2D images and sparse 3D boxes, and 63x faster on 4 workers (18x on one) on a 128 x 128 x 128 volume of cells packed like tissue. These are measured on six test images on an Apple M5 Max and an AMD Ryzen 9 7950X; see [BENCHMARKS.md](BENCHMARKS.md) for per-image times, methods, and how to reproduce them. The new default expand removes 1-pixel bridges and spurs before the picker sees them, and an auto-soft constraint refines the hard 4-coloring via local search to differentiate near-adjacent cells. Together these break the K₅-shaped convergence clusters that forced the v1 numba pipeline up to `N = 5`. See [CHANGELOG.md](CHANGELOG.md) for the full list of changes and the migration table from v1.

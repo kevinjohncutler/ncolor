@@ -7,8 +7,23 @@ and versions follow [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- WebAssembly build of every tool, for browsers and Node, with one thread
+  or several, and as a single file. The same call gives the same bytes as
+  in Python. See `js/README.md`.
+- WebGPU path for 2D label images that already live on the GPU, with the
+  same result as `label`.
+- C interface, `cpp/ncolor_c.h`, and C++ classes in `cpp/engine.hpp`.
+- From C, C++, and JavaScript, a coloring can start from the previous
+  frame's colors, so cells in a time series or simulation keep theirs.
+
 ### Changed
 
+- `label` and `prepare_labels` with `format_input=False`, `regionprops`,
+  and `color_graph` without `n_vertices` refuse numbers far beyond what
+  the input can hold. Tables are sized by the largest number, so one stray
+  label of a billion used to ask for hundreds of gigabytes.
 - One thread runs the same coloring search as several threads. It used to
   run a different one, so `label` could color an image differently on one
   thread. All 22 benchmark images now get the same coloring at 1 and 8

@@ -1,10 +1,8 @@
 """Owned contact graphs for repeated coloring of an unchanged label image."""
 from __future__ import annotations
 
-import numpy as np
-
 from ._engines import _use
-from .color import label, _validate_coloring_budget
+from .color import label
 
 
 class PreparedLabels:
@@ -46,13 +44,11 @@ class PreparedLabels:
         returns the label-to-color lookup table instead of the image. This
         skips image allocation and rendering unless ``out`` is supplied.
         """
-        n, max_depth = _validate_coloring_budget(n, max_depth)
-        palette = None if de_table is None else np.ascontiguousarray(de_table, dtype=np.float64)
         with _use(engine) as current:
             solver = current._solver
             image, used = solver.color_prepared(
-                self.__data, n_colors=n, max_depth=max_depth,
-                de_table=palette, out=out, render=not return_lut)
+                self.__data, n_colors=int(n), max_depth=int(max_depth),
+                de_table=de_table, out=out, render=not return_lut)
             result = solver.get_last_lut() if return_lut else image
             conflicts = solver.get_last_n_conflicts() if (check_conflicts or return_conflicts) else 0
         if check_conflicts and conflicts:

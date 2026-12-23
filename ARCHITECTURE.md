@@ -8,9 +8,21 @@ contributors and anyone debugging an editable / NAS-mounted install.
 
 ## C++ engine
 
-The engine in `ncolor._backend` is the only backend, built from
-`cpp/binding.cpp` into a single pybind11 extension
-`ncolor._backend._impl`. It owns a persistent thread pool and runs
+All logic lives in the headers under `cpp/`, and `engine.hpp` holds the
+classes that run it: option defaults, input checks, and the pipeline.
+Python (`cpp/binding.cpp`), C (`cpp/ncolor_c.cpp`), and JavaScript
+(`js/ncolor.mjs`, over the C interface compiled to WebAssembly) only
+convert arguments and results.
+
+WebGPU is the one exception. C++ does not compile to WGSL, so
+`js/gpu.mjs` implements the per-pixel stages a second time: the exact
+distance fill, the bridge and stub cleanup, and the pair search. Graph
+work stays in the engine, reached through `Solver::color_contacts`. The
+pair order cannot affect the result, since the engine sorts pairs, so the
+GPU path returns the colors `label` does.
+
+The Python package builds the single extension `ncolor._backend._impl`.
+The engine owns a persistent thread pool and runs
 
 ```
 expand → find_pairs → color → soft post-pass → apply_lut
@@ -72,8 +84,7 @@ GIL to finish. Both engines keep the working set of the largest image they
 have seen; `ncolor.release_buffers()` frees it.
 
 The headers under `cpp/` have no Python dependency; only `binding.cpp`
-does. `cpp/ncolor.hpp` includes all of them and
-`cpp/example_standalone.cpp` runs the pipeline from plain C++; see
+does. `cpp/example_standalone.cpp` runs the pipeline from plain C++; see
 [cpp/README.md](cpp/README.md).
 
 ### Kernel files (under `cpp/`)
@@ -91,6 +102,9 @@ does. `cpp/ncolor.hpp` includes all of them and
 | `tabucol.hpp`, `hea.hpp`, `clique_lb.hpp` | Picker searches: TabuCol, hybrid evolutionary algorithm, clique lower bound |
 | `kempe_sa.hpp` | Separately exposed Kempe-chain simulated annealing refinement |
 | `soft_color.hpp` | Soft-edge local search (ILS + triangle weights) |
+| `recolor.hpp` | Keeps an earlier coloring on a changed graph: repair, then the smallest Kempe swaps, then a short TabuCol run |
+| `engine.hpp` | `Solver` and `ExpandEngine`, the option structs, and input checks |
+| `ncolor_c.h`, `ncolor_c.cpp` | C interface, also the WebAssembly entry points |
 | `delete_spurs.hpp`, `delete_spurs_labels.hpp`, `fast_despur.hpp` | Skeleton spur / 1-voxel-thick bridge removal |
 | `geometry.hpp`, `dispatch.hpp` | Graph adjacency helpers and dtype dispatch |
 | `threadpool.h` | Persistent fork-join pool with wait-on-address idle |

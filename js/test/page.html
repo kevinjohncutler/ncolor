@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>ncolor browser test</title>
+<style>:root { color-scheme: light dark } body { font: 13px ui-monospace, monospace; white-space: pre-wrap }</style>
+<script type="module">
+  // Runs the module named after the "?", for example page.html?gpu.mjs, and
+  // leaves its lines and exit status where test/chrome.py can read them.
+  window.lines = [];
+  const log = (line) => { window.lines.push(line); document.body.append(line + '\n'); };
+  try {
+    const { run } = await import(`./${location.search.slice(1) || 'gpu.mjs'}`);
+    window.status_ = (await run(log)) ? 1 : 0;
+  } catch (e) {
+    log(`FAILED ${e.stack ?? e}`);
+    window.status_ = 1;
+  }
+</script>

@@ -4,8 +4,6 @@ Thin wrapper over the C++ ExpandEngine in :mod:`ncolor._backend`.
 """
 from __future__ import annotations
 
-import numpy as np
-
 from ._engines import _use
 
 
@@ -36,9 +34,6 @@ def expand_labels(label_image, p: int = 2, *, metric: str | None = None,
     ``OverflowError`` instead of being renumbered; compact it with
     :func:`ncolor.format_labels` first.
     """
-    if mode not in ("standard", "clean"):
-        raise ValueError(
-            f"mode must be 'standard' or 'clean', got {mode!r}")
     if metric is not None:
         if metric == "l2":
             p = 2
@@ -47,18 +42,7 @@ def expand_labels(label_image, p: int = 2, *, metric: str | None = None,
         else:
             raise ValueError(
                 f"Unknown metric: {metric!r} (use 'l1' or 'l2')")
-    if p not in (1, 2):
-        raise ValueError(f"p must be 1 or 2, got {p!r}")
 
-    arr = np.ascontiguousarray(label_image)
-    if arr.size == 0:
-        # Nothing to expand; return a fresh int32 copy so callers always
-        # get a writable buffer of the canonical output dtype.
-        return arr.astype(np.int32, copy=True)
-
-    # The engine casts to int32 itself (checked, in parallel), so no
-    # numpy astype pass here.
     with _use(_engine) as eng:
-        if mode == "standard":
-            return eng._expand.expand_labels(arr, p=p, wrap=bool(wrap))
-        return eng._expand.expand_labels_clean(arr, p=int(p), wrap=bool(wrap))
+        return eng._expand.expand_labels(
+            label_image, p=int(p), wrap=bool(wrap), mode=mode)

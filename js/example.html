@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ncolor in the browser</title>
+<style>
+  :root { color-scheme: light dark; --page: #fafafa; --panel: #fff; --line: #e5e5e5; --text: #171717; --muted: #737373 }
+  @media (prefers-color-scheme: dark) { :root { --page: #171717; --panel: #262626; --line: #404040; --text: #e5e5e5; --muted: #a3a3a3 } }
+  * { box-sizing: border-box }
+  body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.5 system-ui, sans-serif }
+  main { max-width: 760px; margin: 0 auto; padding: 28px 20px 40px }
+  h1 { font-size: 21px; margin: 0 0 4px }
+  p { margin: 0 0 18px; color: var(--muted) }
+  canvas { display: block; width: 100%; aspect-ratio: 1; border-radius: 8px; image-rendering: pixelated; background: var(--panel) }
+  .bar { display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center; margin: 14px 0 }
+  .bar label { display: flex; gap: 7px; align-items: center }
+  select, button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 3px 10px }
+  input { accent-color: #737373 }
+  dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 0 }
+  dl div { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px }
+  dt { color: var(--muted); font-size: 13px }
+  dd { margin: 0; font-size: 19px; font-variant-numeric: tabular-nums }
+</style>
+</head>
+<body>
+<main>
+  <h1>Coloring a running simulation</h1>
+  <p>Cells push past each other on the GPU, and ncolor colors every frame.</p>
+  <canvas id="view" width="512" height="512"></canvas>
+  <div class="bar">
+    <button id="pause">Pause</button>
+    <label><input type="checkbox" id="keep" checked> Keep colors between frames</label>
+    <label>Colors <select id="n"><option>4</option><option>5</option><option selected>6</option></select></label>
+  </div>
+  <dl>
+    <div><dt>Time to color a frame</dt><dd id="time">&nbsp;</dd></div>
+    <div><dt>Cells that changed color</dt><dd id="changed">&nbsp;</dd></div>
+    <div><dt>Colors used</dt><dd id="used">&nbsp;</dd></div>
+  </dl>
+</main>
+<script type="module">
+import { createNcolor, createGpuLabeler } from './dist/ncolor.standalone.mjs';
+
+const SIZE = 512, CELLS = 420, SWEEPS = 2, $ = (id) => document.getElementById(id);
+
+// A cellular Potts model: a pixel may take a neighbor's label when that lowers
+// the energy of cell borders and cell sizes, and each cell has a heading.
+const SIMULATION = /* wgsl */ `
+struct Step { offset: vec2<u32>, seed: u32, time: f32 }
+@group(0) @binding(0) var<uniform> now: Step;
+@group(0) @binding(1) var<storage, read_write> labels: array<u32>;
+@group(0) @binding(2) var<storage, read_write> areas: array<atomic<i32>>;
+const SIZE = ${SIZE}u;
+const TARGET = ${Math.round(0.88 * SIZE * SIZE / CELLS)};
+
+fn hash(v: u32) -> u32 {
+  var h = v * 0x9E3779B1u;
+  h = (h ^ (h >> 16u)) * 0x85EBCA6Bu;
+  return h ^ (h >> 13u);
+}
+fn unit(h: u32) -> f32 { return f32(h >> 8u) / 16777216.0; }
+fn heading(label: u32) -> vec2<f32> {
+  if (label == 0u) { return vec2(0.0); }
+  let angle = 6.2832 * unit(hash(label)) + 2.5 * sin(0.004 * now.time * (0.5 + unit(hash(label + 77u))) + f32(label));
+  return vec2(cos(angle), sin(angle));
+}
+fn crowding(label: u32) -> f32 {
+  return select(f32(atomicLoad(&areas[label]) - TARGET), 0.0, label == 0u);
+}
+
+@compute @workgroup_size(8, 8) fn update(@builtin(global_invocation_id) id: vec3<u32>) {
+  let p = id.xy * 3u + now.offset;    // every third pixel, so none reads another's change
+  if (p.x == 0u || p.y == 0u || p.x + 1u >= SIZE || p.y + 1u >= SIZE) { return; }
+  let at = p.y * SIZE + p.x;
+  let own = labels[at];
+  let dice = hash(hash(at) ^ now.seed);
+  let side = array(vec2(1, 0), vec2(-1, 0), vec2(0, 1), vec2(0, -1))[dice & 3u];
+  let other = labels[u32(i32(at) + side.y * i32(SIZE) + side.x)];
+  if (other == own) { return; }
+  var border = 0;
+  for (var dy = -1; dy <= 1; dy++) {
+    for (var dx = -1; dx <= 1; dx++) {
+      let near = labels[u32(i32(at) + dy * i32(SIZE) + dx)];
+      border += i32(near != other) - i32(near != own);
+    }
+  }
+  let push = dot(heading(other) + heading(own), -vec2<f32>(side));
+  let change = 1.6 * f32(border) + 0.05 * (crowding(other) - crowding(own)) - 2.2 * push;
+  if (change > 0.0 && unit(hash(dice)) > exp(-change / 2.0)) { return; }
+  labels[at] = other;
+  atomicAdd(&areas[own], -1);
+  atomicAdd(&areas[other], 1);
+}`;
+
+const DRAWING = /* wgsl */ `
+@group(0) @binding(0) var<storage, read> labels: array<u32>;
+@group(0) @binding(1) var<storage, read> colors: array<u32>;    // one per label, from ncolor
+const SIZE = ${SIZE}u;
+const palette = array(vec3(0.20, 0.20, 0.20), vec3(0.89, 0.47, 0.37), vec3(0.95, 0.79, 0.52), vec3(0.45, 0.69, 0.60),
+                      vec3(0.36, 0.55, 0.76), vec3(0.62, 0.52, 0.76), vec3(0.85, 0.66, 0.79), vec3(0.75, 0.75, 0.72));
+@vertex fn corner(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+  return vec4(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn paint(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+  let p = vec2<u32>(at.xy);
+  let label = labels[p.y * SIZE + p.x];
+  let right = labels[p.y * SIZE + min(p.x + 1u, SIZE - 1u)];
+  let below = labels[min(p.y + 1u, SIZE - 1u) * SIZE + p.x];
+  let edge = select(1.0, 0.72, label != right || label != below);
+  return vec4(palette[min(colors[label], 7u)] * edge, 1.0);
+}`;
+
+async function start() {
+  const adapter = await navigator.gpu?.requestAdapter();
+  if (!adapter) throw new Error('This page needs a browser with WebGPU.');
+  const device = await adapter.requestDevice(), { STORAGE, UNIFORM, COPY_DST } = GPUBufferUsage;
+  const buffer = (size, usage, data) => {
+    const b = device.createBuffer({ size, usage: usage | COPY_DST });
+    if (data) device.queue.writeBuffer(b, 0, data);
+    return b;
+  };
+
+  // Start from random points grown until they meet.
+  const nc = await createNcolor(), points = new Int32Array(SIZE * SIZE);
+  for (let i = 1; i <= CELLS; i++) points[Math.floor(Math.random() * points.length)] = i;
+  const tissue = nc.expandLabels(points, [SIZE, SIZE]), area = new Int32Array(CELLS + 1);
+  for (const label of tissue) area[label]++;
+  const labels = buffer(tissue.byteLength, STORAGE, tissue), areas = buffer(area.byteLength, STORAGE, area);
+  const gpu = createGpuLabeler(nc, device, [SIZE, SIZE]);
+
+  const layout = device.createBindGroupLayout({ entries: [
+    { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { hasDynamicOffset: true } },
+    { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+    { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }] });
+  const update = device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+    compute: { module: device.createShaderModule({ code: SIMULATION }) } });
+  const passes = 9 * SWEEPS, steps = buffer(256 * passes, UNIFORM);
+  const state = device.createBindGroup({ layout, entries: [
+    { binding: 0, resource: { buffer: steps, size: 16 } }, { binding: 1, resource: { buffer: labels } },
+    { binding: 2, resource: { buffer: areas } }] });
+
+  const context = $('view').getContext('webgpu'), format = navigator.gpu.getPreferredCanvasFormat();
+  context.configure({ device, format });
+  const module = device.createShaderModule({ code: DRAWING });
+  const draw = device.createRenderPipeline({ layout: 'auto', vertex: { module }, fragment: { module, targets: [{ format }] } });
+
+  let time = 0, previous = null, running = true;
+  const recent = [];
+  $('pause').onclick = () => { running = !running; $('pause').textContent = running ? 'Pause' : 'Play'; if (running) frame(); };
+
+  async function frame() {
+    if (!running) return;
+    const words = new ArrayBuffer(256 * passes);
+    for (let i = 0; i < passes; i++) {
+      const cell = (i + time) % 9;
+      new Uint32Array(words, 256 * i, 3).set([cell % 3, Math.floor(cell / 3), Math.random() * 2 ** 32]);
+      new Float32Array(words, 256 * i + 12, 1)[0] = time;
+    }
+    device.queue.writeBuffer(steps, 0, words);
+    let encoder = device.createCommandEncoder();
+    const sweep = encoder.beginComputePass();
+    sweep.setPipeline(update);
+    for (let i = 0; i < passes; i++) {
+      sweep.setBindGroup(0, state, [256 * i]);
+      sweep.dispatchWorkgroups(Math.ceil(SIZE / 24), Math.ceil(SIZE / 24));
+    }
+    sweep.end();
+    device.queue.submit([encoder.finish()]);
+    await device.queue.onSubmittedWorkDone();    // only so that the time below is ncolor's alone
+
+    const begin = performance.now(), options = { n: Number($('n').value) };
+    if ($('keep').checked && previous) options.previous = previous;
+    const found = await gpu.label(labels, options);
+    const took = performance.now() - begin;
+
+    encoder = device.createCommandEncoder();
+    const pass = encoder.beginRenderPass({ colorAttachments: [
+      { view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' }] });
+    pass.setPipeline(draw);
+    pass.setBindGroup(0, device.createBindGroup({ layout: draw.getBindGroupLayout(0), entries: [
+      { binding: 0, resource: { buffer: labels } }, { binding: 1, resource: { buffer: found.colors } }] }));
+    pass.draw(3);
+    pass.end();
+    device.queue.submit([encoder.finish()]);
+
+    const now = found.colorsByLabel, cells = found.labels.length - 1;
+    let changed = 0;
+    if (previous) for (const label of found.labels) changed += now[label] !== previous[label];
+    recent.push([took, changed / cells]);
+    if (recent.length > 40) recent.shift();
+    const mean = (k) => recent.reduce((sum, r) => sum + r[k], 0) / recent.length;
+    if (time % 10 === 0) {
+      $('time').textContent = `${mean(0).toFixed(1)} ms`;
+      $('changed').textContent = `${(100 * mean(1)).toFixed(1)}%`;
+      $('used').textContent = found.n;
+    }
+    previous = now;
+    time++;
+    requestAnimationFrame(frame);
+  }
+  frame();
+}
+start().catch((error) => { $('view').replaceWith(Object.assign(document.createElement('p'), { textContent: error.message })); });
+</script>
+</body>
+</html>

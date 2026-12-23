@@ -590,3 +590,10 @@ def test_label_verbose_prints_stage_summary(capsys):
     assert "total=" in captured.err
     # Breakdown line should mention at least a few stage names.
     assert "expand" in captured.err or "find_pairs" in captured.err
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.int16, np.uint32, np.int64, np.uint64, np.float32])
+def test_format_labels_ignore_keeps_both_markers(dtype):
+    lab = np.array([[0, 1, 7, 7], [0, 1, 1, 9]], dtype=dtype)
+    np.testing.assert_array_equal(
+        ncolor.format_labels(lab, ignore=True), [[0, 1, 2, 2], [0, 1, 1, 3]])

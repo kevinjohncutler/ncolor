@@ -1,0 +1,82 @@
+# ncolor for JavaScript
+
+Every ncolor tool in the browser and in Node, without a server. It is the C++
+engine the Python package uses, compiled to WebAssembly, so the same call gives
+the same bytes. A WebGPU front end colors label images that already live on the
+GPU.
+
+```js
+import { createNcolor } from './ncolor.mjs';
+
+const nc = await createNcolor();
+const { colors, n } = nc.label(labels, [height, width]);
+```
+
+`labels` is a typed array with the last axis fastest, of any number of
+dimensions from two up. Options are the Python keywords in camel case, for
+example `softConn` or `expandMode`, with the same defaults.
+
+| tool | result |
+|---|---|
+| `label`, `prepareLabels`, `colorGraph` | colors for an image, repeated colorings of one image, colors for a graph |
+| `connect` | pairs of neighboring labels |
+| `formatLabels`, `expandLabels`, `connectedComponents`, `regionprops`, `deleteSpurs` | the image tools of the same names in Python |
+| `expandWithDistance`, `classDistance`, `labelDistances` | distances between labels |
+| `twoHop`, `symmetricGraph`, `anneal` | graph helpers |
+| `colorContacts` | the last stages of `label`, for contacts found elsewhere |
+
+`ncolor.d.ts` documents each one. `ncolor.geo` stays in Python, because it finds
+neighboring polygons with Shapely. Given the pairs, `colorGraph` colors them.
+
+## Building
+
+`js/build.sh` needs [Emscripten](https://emscripten.org) and writes to `js/dist`:
+
+| file | use |
+|---|---|
+| `core.mjs`, `core.wasm` | one thread, works in every page |
+| `core-threads.mjs`, `core-threads.wasm` | several threads |
+| `ncolor.standalone.mjs` | one thread, WebGPU path included, in a single file to paste into a page |
+| `example.html` | a running simulation with that file inside; open it from disk |
+
+`createNcolor()` picks between the first two. Browsers allow threads only on
+pages served with these headers, and it falls back to one thread without them:
+
+```
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+Calls block until they finish. A page that colors large images should do it in
+a Worker.
+
+## On the GPU
+
+```js
+import { createGpuLabeler } from './gpu.mjs';
+
+const gpu = createGpuLabeler(nc, device, [height, width]);
+const { colors, colorsByLabel } = await gpu.label(labelBuffer, { n: 6, previous });
+```
+
+`labelBuffer` holds one u32 per pixel, with 0 for background. `colors` is a
+buffer with one u32 per label, so a shader reads `colors[labels[pixel]]`. The
+image never leaves the GPU: only the list of touching pairs does. The result is
+the one `nc.label` gives. This path covers 2D images with the default options.
+
+## Simulations and time series
+
+Coloring each frame from scratch gives valid colorings that have nothing to do
+with each other, so cells flicker. Hand back the last `colorsByLabel` as
+`previous` and cells keep their colors where they can. Ask for five or six
+colors: with four there is little room to keep anything, and a tissue that
+cannot be colored with four costs a long search in every frame.
+
+`nc.label` takes `previous` too. Add `trackLabels: true` on the first frame to
+get `colorsByLabel` back.
+
+## Tests
+
+`pytest tests/test_interfaces.py` replays calls recorded from Python through the
+C library and through these modules. `js/test/chrome.py` compares the WebGPU
+path with the engine in headless Chrome.

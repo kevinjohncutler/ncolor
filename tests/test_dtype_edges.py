@@ -128,10 +128,36 @@ def test_identity_preserving_ops_refuse_wide_values(fn):
         fn(_blocks().astype(np.int64) * 10 ** 11)
 
 
-def test_raw_engine_raises_overflow_error():
+@pytest.mark.parametrize("call", [ncolor.label, ncolor.prepare_labels])
+def test_uncompacted_labels_are_refused_before_building_a_graph(call):
+    # One vertex per number up to the largest label: a label of a billion
+    # once asked for hundreds of gigabytes. A label just past the limit keeps
+    # the test itself cheap if the check ever goes missing.
+    lab = np.array([[1, 1], [0, 2 ** 20 + 1]], dtype=np.int64)
+    with pytest.raises(ValueError, match="far beyond"):
+        call(lab, format_input=False)
+    lab[1, 1] = 5000   # a crop of a large image
+    call(lab, format_input=False)
+
+
+def test_tables_are_not_sized_from_a_stray_value():
+    lab = np.array([[1, 1], [0, 2 ** 20 + 1]])
+    with pytest.raises(ValueError, match="far beyond"):
+        ncolor.regionprops(lab)
+    with pytest.raises(ValueError, match="far beyond"):
+        ncolor.color_graph([[0, 2 ** 20 + 1]])
+    assert ncolor.regionprops(lab, n_labels=1)["area"].tolist() == [2]
+    assert len(ncolor.color_graph([[0, 9]])) == 10
+
+
+def test_raw_engine_compacts_wide_labels():
+    # Every binding relies on the engine for this, not only the Python one.
     from ncolor._backend import Solver
-    with pytest.raises(OverflowError, match="int32"):
-        Solver(1).label(_blocks().astype(np.int64) * 10 ** 11)
+    solver = Solver(1)
+    expected = solver.label(_blocks())
+    actual = solver.label(_blocks().astype(np.int64) * 10 ** 11)
+    np.testing.assert_array_equal(actual[0], expected[0])
+    assert actual[1] == expected[1]
 
 
 # ------------------------------------------------------- release_buffers

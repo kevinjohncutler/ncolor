@@ -409,8 +409,7 @@ inline bool cast_with_bg(const InT* src, int32_t* dst, uint8_t* bg_mask,
                 if constexpr (CheckNegative) signs |= dst[i];
             }
             if (!ok) any_bad.store(true, std::memory_order_relaxed);
-            if constexpr (CheckNegative)
-                if (signs < 0) any_negative.store(true, std::memory_order_relaxed);
+            if (CheckNegative && signs < 0) any_negative.store(true, std::memory_order_relaxed);
         });
     if (has_negative) *has_negative = any_negative.load(std::memory_order_relaxed);
     return !any_bad.load(std::memory_order_relaxed);
