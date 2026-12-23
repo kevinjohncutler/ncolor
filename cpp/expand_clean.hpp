@@ -352,16 +352,20 @@ inline int64_t bridge_check_subspace_nd(
                             cnt[x] += (uint8_t)(nb[x] == cur[x]);
                         }
                     }
+                    // Most pixels have three or more and are done. Background
+                    // entries are never read, so they need no test here.
+                    uint8_t* const count = nbr_count + base + x0;
                     for (int64_t x = 0; x < n; ++x) {
-                        const int32_t A = cur[x];
-                        if (A == 0) continue;
-                        const int64_t i = base + x0 + x;
                         const uint8_t c = cnt[x];
-                        if (c >= 3) { nbr_count[(size_t)i] = SATURATED; continue; }
-                        if (c <= 1) {
-                            nbr_count[(size_t)i] = c;
+                        count[x] = c >= 3 ? SATURATED : c;
+                        cnt[x] = (uint8_t)((c < 3) & (cur[x] != 0));
+                    }
+                    for_each_flag(cnt, (size_t)n, [&](size_t x) {
+                        const int32_t A = cur[x];
+                        const int64_t i = base + x0 + (int64_t)x;
+                        if (count[x] <= 1) {
                             out.emplace_back(i, A);
-                            continue;
+                            return;
                         }
                         // c == 2: a corner match saturates; otherwise the
                         // two face matches decide by antipodality.
@@ -369,8 +373,7 @@ inline int64_t bridge_check_subspace_nd(
                         for (int d : cd_line) {
                             if (labels[i + line_disps[d]] == A) { sat = true; break; }
                         }
-                        if (sat) { nbr_count[(size_t)i] = SATURATED; continue; }
-                        nbr_count[(size_t)i] = 2;
+                        if (sat) { count[x] = SATURATED; return; }
                         int a = -1, b = -1;
                         for (int d : fd_line) {
                             if (labels[i + line_disps[d]] == A) {
@@ -378,7 +381,7 @@ inline int64_t bridge_check_subspace_nd(
                             }
                         }
                         if (pair_idx[a] == b) out.emplace_back(i, A);
-                    }
+                    });
                 }
                 end_pixel(W - 1);
             }
@@ -397,7 +400,7 @@ inline int64_t bridge_check_subspace_nd(
     static const bool BFDEBUG = std::getenv("NCOLOR_BRIDGE_PROFILE") != nullptr;
     auto t_p1_start = std::chrono::steady_clock::now();
 
-    const int64_t cnt_len = std::min<int64_t>(W, RUN_BLOCK);
+    const int64_t cnt_len = std::min<int64_t>(W, RUN_BLOCK) + 8;   // for_each_flag pads
     if (nt > 1 && total >= 1024) {
         std::vector<std::vector<QEnt>> per_thread(nt);
         std::atomic<int> tid_counter{0};

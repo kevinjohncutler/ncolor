@@ -10,7 +10,9 @@
 #ifndef NCOLOR_INTRINSICS_HPP
 #define NCOLOR_INTRINSICS_HPP
 
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 #if defined(_MSC_VER)
   #include <intrin.h>
@@ -48,6 +50,22 @@ static inline int popcount_u64(uint64_t x) {
 #else
     return __builtin_popcountll(x);
 #endif
+}
+
+// Call visit(i) for every i in [0, n) where flags[i] is 1 rather than 0, in
+// order. Zeros are skipped eight at a time, so a sparse result of a
+// vectorized loop costs almost nothing to walk. ``flags`` must have room
+// for n rounded up to a multiple of 8.
+template <typename Visit>
+static inline void for_each_flag(uint8_t* flags, size_t n, Visit&& visit) {
+    for (size_t i = n; i % 8; ++i) flags[i] = 0;
+    for (size_t i = 0; i < n; i += 8) {
+        uint64_t word;
+        std::memcpy(&word, flags + i, 8);
+        // The lowest byte is the first flag on every target built for
+        // (all are little-endian).
+        for (; word; word &= word - 1) visit(i + (ctz_u64(word) >> 3));
+    }
 }
 
 }  // namespace ncolor_cpp

@@ -6,7 +6,8 @@
  * (lo<<32 | hi). The per-thread tables are merged via log2(n_threads)
  * pairwise rounds, and the survivor is walked once to extract unique pairs.
  *
- * Public entry: ``find_pairs_nd_unpadded<T>(...)``.
+ * Public entries: ``find_pairs_dual_nd_unpadded<T>(...)`` for the pairs
+ * alone, ``find_pairs_weighted_nd_unpadded<T>(...)`` with a per-pair value.
  */
 
 #ifndef NCOLOR_CONNECT_HPP
@@ -72,7 +73,15 @@ inline void validate_neighbor_radius(int radius) {
         throw std::invalid_argument("neighbor radius must be <= 127");
 }
 
-// First slot to try for a packed ``(lo << 32) | hi`` pair key.
+// Unordered pair key: the smaller label in the high word.
+template <typename T>
+inline uint64_t pair_key(T vi, T vj) {
+    const T lo = vi < vj ? vi : vj;
+    const T hi = vi < vj ? vj : vi;
+    return (static_cast<uint64_t>(lo) << 32) | static_cast<uint32_t>(hi);
+}
+
+// First slot to try for a pair key.
 //
 // The table size is a power of two, so the slot comes from the low bits,
 // and the low 32 bits of the product depend only on ``hi``. Folding the
@@ -108,26 +117,7 @@ inline uint64_t ht_probe(const uint64_t* ht, uint64_t ht_mask, uint64_t key) {
     return ht_mask + 1;   // table full + key absent ⇒ caller drops & retries
 }
 
-// Insert ``key`` into a power-of-two-sized linear-probing hashtable.
-// ``ht_mask`` must be ``ht_size - 1``.  Idempotent (silently ignores
-// duplicates). Drops the key if the table is completely full (recovered
-// by the find_pairs_ retry-on-full path).
-inline void ht_insert(uint64_t* ht, uint64_t ht_mask, uint64_t key) {
-    const uint64_t h = ht_probe(ht, ht_mask, key);
-    if (h <= ht_mask) ht[h] = key;
-}
-
-// Merge all entries from ``src`` into ``dst``.  Both tables are size ht_size.
-inline void ht_merge(const uint64_t* src, uint64_t* dst, uint64_t ht_size) {
-    const uint64_t ht_mask = ht_size - 1;
-    for (uint64_t h = 0; h < ht_size; ++h) {
-        const uint64_t key = src[h];
-        if (key == HT_EMPTY) continue;
-        ht_insert(dst, ht_mask, key);
-    }
-}
-
-// Templated variants that maintain optional parallel reducer arrays
+// Insert and merge for the weighted scan, which keeps reducer arrays
 // (``primary`` double-valued, ``counts`` int32) alongside the dedup
 // table. The Mode template parameter selects which reducer to compute;
 // branches are eliminated at compile time so the only cost is the
@@ -171,7 +161,6 @@ inline void ht_insert_acc(uint64_t* ht, double* primary, int32_t* counts,
                   Mode == ReduceMode::Harmonic) {
         if (is_new) counts[h] = 1; else ++counts[h];
     }
-    // ReduceMode::Off: nothing else to do; key already inserted above.
 }
 
 template <ReduceMode Mode>
@@ -212,11 +201,10 @@ inline void ht_merge_acc(const uint64_t* src_ht,
 // =============================================================================
 // ND unpadded find_pairs.
 //
-// One source-level entry point (`find_pairs_nd_unpadded`) handles any
-// (ndim ≥ 2, conn ∈ [1, ndim]) combination via a single ND odometer
-// kernel. Interior pixels (bnd_mask == 0) take the fast path that just
-// adds pre-computed nb_flat[k] offsets; only edge pixels pay the per-axis
-// bounds check.
+// Two scans share the forward-neighbor set below, for any (ndim ≥ 2,
+// conn ∈ [1, ndim]). The weighted one measures every contact, so it reads
+// every offset of every pixel. The dual one only needs to know which
+// pairs exist, which takes far fewer reads.
 //
 // Forward-neighbor set: enumerate dc ∈ {-1,0,1}^ndim with
 //   - 1 ≤ #(nonzero coords) ≤ conn  (Chebyshev radius / connectivity strength)
@@ -336,7 +324,7 @@ inline void build_forward_neighbors(
 // offsets. Templated on ``N_NBS`` so the per-pixel inner loop unrolls;
 // the offsets are hoisted into local int64s so the compiler keeps them
 // in registers across the x sweep.
-template <typename T, int N_NBS, ReduceMode Mode = ReduceMode::Off, typename Distance = int32_t>
+template <typename T, int N_NBS, ReduceMode Mode, typename Distance>
 static inline void scan_inner_axis_fast(
         const T* row, int64_t x_start, int64_t x_end,
         const int64_t* nb_flat, uint64_t* ht, uint64_t ht_mask,
@@ -349,7 +337,7 @@ static inline void scan_inner_axis_fast(
         if (vi == 0) continue;
         const T* p = row + x;
         double di = 0;
-        if constexpr (Mode != ReduceMode::Off && Mode != ReduceMode::Count)
+        if constexpr (Mode != ReduceMode::Count)
             di = dist_row ? static_cast<double>(dist_row[x]) : 0;
         // Compile-time-bounded; clang/gcc fully unroll the loop. MSVC
         // doesn't have a portable unroll pragma — its loop unroller
@@ -360,17 +348,9 @@ static inline void scan_inner_axis_fast(
         for (int k = 0; k < N_NBS; ++k) {
             const T vj = p[nb[k]];
             if (vj == 0 || vj == vi) continue;
-            const T lo = vi < vj ? vi : vj;
-            const T hi = vi < vj ? vj : vi;
-            const uint64_t key = (static_cast<uint64_t>(lo) << 32) |
-                                 static_cast<uint32_t>(hi);
-            if constexpr (Mode == ReduceMode::Off) {
-                ht_insert(ht, ht_mask, key);
-            } else {
-                const double dj = Mode == ReduceMode::Count || !dist_row
-                    ? 0 : static_cast<double>(dist_row[x + nb[k]]);
-                ht_insert_acc<Mode>(ht, primary, counts, ht_mask, key, di + dj);
-            }
+            const double dj = Mode == ReduceMode::Count || !dist_row
+                ? 0 : static_cast<double>(dist_row[x + nb[k]]);
+            ht_insert_acc<Mode>(ht, primary, counts, ht_mask, pair_key(vi, vj), di + dj);
         }
     }
 }
@@ -438,170 +418,9 @@ inline void GrowTable::insert(uint64_t key) {
     grow_table_insert(h, mask, occ, limit, key);
 }
 
-// Unordered pair key: the smaller label in the high word.
-template <typename T>
-inline uint64_t pair_key(T vi, T vj) {
-    const T lo = vi < vj ? vi : vj;
-    const T hi = vi < vj ? vj : vi;
-    return (static_cast<uint64_t>(lo) << 32) | static_cast<uint32_t>(hi);
-}
-
-// Dual-emit per-pixel inner-axis scan. ``vi`` is loaded ONCE per pixel,
-// then BOTH the base offsets (0..N_BASE-1) and the delta offsets
-// (N_BASE..N_BASE+N_DELTA-1) are checked in the same iteration. Loads of
-// pixel data stay in registers/L1 for both checks. Templated on both
-// counts so each loop body unrolls separately. Used by the soft
-// auto-builder's fused dual scan; Mode=Off only.
-//
-// Interior skip. The delta offsets are ordered by Chebyshev distance,
-// so the first ``n_delta_near`` of them are the distance-1 ones. When
-// every distance-1 forward neighbor (base and delta) carries the
-// pixel's own label, the distance-2 delta offsets are not read: any
-// pair they could emit is also emitted from the stepping neighbor one
-// step toward the far pixel, either as a hard pair or as a distance-1
-// soft pair (the driver removes hard pairs from the soft set, which
-// makes the two routes equivalent). Exact for soft radius <= 2; the
-// driver disables the skip (n_delta_near == n_delta) beyond that. For
-// a cell interior this replaces 12 reads by 4 in 2D and 33 by 9 in 3D.
-//
-// The table state is copied into locals for the line, so the compiler
-// can keep it in registers across the stores into the table.
-template <typename T, int N_BASE, int N_DELTA>
-static inline void scan_inner_axis_dual_fast(
-        const T* row, int64_t x_start, int64_t x_end,
-        const int64_t* nb_flat, int n_delta_near,
-        GrowTable& tb, GrowTable& ts) {
-    int64_t nb_b[N_BASE];
-    int64_t nb_s[N_DELTA];
-    for (int i = 0; i < N_BASE;  ++i) nb_b[i] = nb_flat[i];
-    for (int i = 0; i < N_DELTA; ++i) nb_s[i] = nb_flat[N_BASE + i];
-    uint64_t* const hb = tb.h;
-    uint64_t* const hs = ts.h;
-    const uint64_t mb = tb.mask, lb = tb.limit;
-    const uint64_t ms = ts.mask, ls = ts.limit;
-    uint64_t ob = tb.occ, os = ts.occ;
-    // The last key each table received. A boundary pixel reaches the
-    // same neighbor cell through several offsets, and the next pixel
-    // along the line usually reaches it again, so most keys repeat the
-    // previous one; skipping those saves a hash probe apiece.
-    uint64_t last_b = HT_EMPTY, last_s = HT_EMPTY;
-    for (int64_t x = x_start; x < x_end; ++x) {
-        const T vi = row[x];
-        if (vi == 0) continue;
-        const T* p = row + x;
-        bool all_same = true;
-#if defined(__GNUC__) || defined(__clang__)
-#  pragma GCC unroll 16
-#endif
-        for (int k = 0; k < N_BASE; ++k) {
-            const T vj = p[nb_b[k]];
-            if (vj == vi) continue;
-            all_same = false;
-            if (vj == 0) continue;
-            const uint64_t key = pair_key(vi, vj);
-            if (key == last_b) continue;
-            last_b = key;
-            grow_table_insert(hb, mb, ob, lb, key);
-        }
-#if defined(__GNUC__) || defined(__clang__)
-#  pragma GCC unroll 16
-#endif
-        for (int k = 0; k < N_DELTA; ++k) {
-            if (k == n_delta_near && all_same) break;
-            const T vj = p[nb_s[k]];
-            if (vj == vi) continue;
-            all_same = false;
-            if (vj == 0) continue;
-            const uint64_t key = pair_key(vi, vj);
-            if (key == last_s) continue;
-            last_s = key;
-            grow_table_insert(hs, ms, os, ls, key);
-        }
-    }
-    tb.occ = ob;
-    ts.occ = os;
-}
-
-// Runtime-N variant for (N_BASE, N_DELTA) combinations not in the
-// dispatch table.
-template <typename T>
-static inline void scan_inner_axis_dual_runtime(
-        const T* row, int64_t x_start, int64_t x_end,
-        int n_base, int n_delta, const int64_t* nb_flat, int n_delta_near,
-        GrowTable& tb, GrowTable& ts) {
-    uint64_t* const hb = tb.h;
-    uint64_t* const hs = ts.h;
-    const uint64_t mb = tb.mask, lb = tb.limit;
-    const uint64_t ms = ts.mask, ls = ts.limit;
-    uint64_t ob = tb.occ, os = ts.occ;
-    uint64_t last_b = HT_EMPTY, last_s = HT_EMPTY;
-    for (int64_t x = x_start; x < x_end; ++x) {
-        const T vi = row[x];
-        if (vi == 0) continue;
-        const T* p = row + x;
-        bool all_same = true;
-        for (int k = 0; k < n_base; ++k) {
-            const T vj = p[nb_flat[k]];
-            if (vj == vi) continue;
-            all_same = false;
-            if (vj == 0) continue;
-            const uint64_t key = pair_key(vi, vj);
-            if (key == last_b) continue;
-            last_b = key;
-            grow_table_insert(hb, mb, ob, lb, key);
-        }
-        for (int k = 0; k < n_delta; ++k) {
-            if (k == n_delta_near && all_same) break;
-            const T vj = p[nb_flat[n_base + k]];
-            if (vj == vi) continue;
-            all_same = false;
-            if (vj == 0) continue;
-            const uint64_t key = pair_key(vi, vj);
-            if (key == last_s) continue;
-            last_s = key;
-            grow_table_insert(hs, ms, os, ls, key);
-        }
-    }
-    tb.occ = ob;
-    ts.occ = os;
-}
-
-// Dispatch table for common (N_BASE, N_DELTA) pairings.
-template <typename T>
-static inline void scan_inner_axis_dual_dispatch(
-        const T* row, int64_t x_start, int64_t x_end,
-        int n_base, int n_delta, const int64_t* nb_flat, int n_delta_near,
-        GrowTable& tb, GrowTable& ts) {
-    // 2D conn=1 r=1 base (N_BASE=2) is the dominant case; delta sizes
-    // 2/10 cover conn=1 r=2 or conn=2 r=1, and the default conn=2 r=2.
-    // N_BASE=4, N_DELTA=8 covers a 2D conn=2 r=1 base widened to r=2.
-    // In 3D a conn=1 r=1 base has 3 offsets; the common soft kernels add
-    // 3 offsets (conn=1 r=2), 6 (conn=2 r=1), or 27 (conn=2 r=2).
-    // The last count is 27, not 30: 30 is the size of the whole soft
-    // kernel, including the 3 offsets already partitioned into the base.
-    if (n_base == 2 && n_delta == 2)
-        scan_inner_axis_dual_fast<T, 2, 2>(row, x_start, x_end, nb_flat, n_delta_near, tb, ts);
-    else if (n_base == 2 && n_delta == 8)
-        scan_inner_axis_dual_fast<T, 2, 8>(row, x_start, x_end, nb_flat, n_delta_near, tb, ts);
-    else if (n_base == 2 && n_delta == 10)
-        scan_inner_axis_dual_fast<T, 2, 10>(row, x_start, x_end, nb_flat, n_delta_near, tb, ts);
-    else if (n_base == 4 && n_delta == 8)
-        scan_inner_axis_dual_fast<T, 4, 8>(row, x_start, x_end, nb_flat, n_delta_near, tb, ts);
-    else if (n_base == 3 && n_delta == 3)
-        scan_inner_axis_dual_fast<T, 3, 3>(row, x_start, x_end, nb_flat, n_delta_near, tb, ts);
-    else if (n_base == 3 && n_delta == 6)
-        scan_inner_axis_dual_fast<T, 3, 6>(row, x_start, x_end, nb_flat, n_delta_near, tb, ts);
-    else if (n_base == 3 && n_delta == 27)
-        scan_inner_axis_dual_fast<T, 3, 27>(row, x_start, x_end, nb_flat, n_delta_near, tb, ts);
-    else if (n_base == 3 && n_delta == 30)
-        scan_inner_axis_dual_fast<T, 3, 30>(row, x_start, x_end, nb_flat, n_delta_near, tb, ts);
-    else
-        scan_inner_axis_dual_runtime<T>(row, x_start, x_end, n_base, n_delta, nb_flat, n_delta_near, tb, ts);
-}
-
 // Runtime-N_NBS fallback for cases that don't hit the dispatch table
 // (e.g. ndim ≥ 5 with custom conn). Identical body, just no unroll.
-template <typename T, ReduceMode Mode = ReduceMode::Off, typename Distance = int32_t>
+template <typename T, ReduceMode Mode, typename Distance>
 static inline void scan_inner_axis_fast_runtime(
         const T* row, int64_t x_start, int64_t x_end,
         int n_nbs, const int64_t* nb_flat, uint64_t* ht, uint64_t ht_mask,
@@ -612,22 +431,14 @@ static inline void scan_inner_axis_fast_runtime(
         if (vi == 0) continue;
         const T* p = row + x;
         double di = 0;
-        if constexpr (Mode != ReduceMode::Off && Mode != ReduceMode::Count)
+        if constexpr (Mode != ReduceMode::Count)
             di = dist_row ? static_cast<double>(dist_row[x]) : 0;
         for (int k = 0; k < n_nbs; ++k) {
             const T vj = p[nb_flat[k]];
             if (vj == 0 || vj == vi) continue;
-            const T lo = vi < vj ? vi : vj;
-            const T hi = vi < vj ? vj : vi;
-            const uint64_t key = (static_cast<uint64_t>(lo) << 32) |
-                                 static_cast<uint32_t>(hi);
-            if constexpr (Mode == ReduceMode::Off) {
-                ht_insert(ht, ht_mask, key);
-            } else {
-                const double dj = Mode == ReduceMode::Count || !dist_row
-                    ? 0 : static_cast<double>(dist_row[x + nb_flat[k]]);
-                ht_insert_acc<Mode>(ht, primary, counts, ht_mask, key, di + dj);
-            }
+            const double dj = Mode == ReduceMode::Count || !dist_row
+                ? 0 : static_cast<double>(dist_row[x + nb_flat[k]]);
+            ht_insert_acc<Mode>(ht, primary, counts, ht_mask, pair_key(vi, vj), di + dj);
         }
     }
 }
@@ -636,7 +447,7 @@ static inline void scan_inner_axis_fast_runtime(
 // (ndim, conn): 2D conn=1 → 2; 2D conn=2 → 4; 3D conn=1 → 3; conn=2 → 9;
 // conn=3 → 13. Other counts (5D+ or non-default conn) take the runtime
 // fallback.
-template <typename T, ReduceMode Mode = ReduceMode::Off, typename Distance = int32_t>
+template <typename T, ReduceMode Mode, typename Distance>
 static inline void scan_inner_axis_dispatch(
         const T* row, int64_t x_start, int64_t x_end,
         int n_nbs, const int64_t* nb_flat, uint64_t* ht, uint64_t ht_mask,
@@ -672,7 +483,7 @@ static inline void scan_inner_axis_dispatch(
 // the pre-computed flat offsets in nb_flat; boundary pixels rebuild offsets
 // per-axis (with optional wrap). `Wrap` is templated so the boundary path
 // has no runtime cost when it's off.
-template <typename T, bool Wrap = false, ReduceMode Mode = ReduceMode::Off, typename Distance = int32_t>
+template <typename T, bool Wrap, ReduceMode Mode, typename Distance>
 inline void scan_band_unpadded(
         const T* lbl, const std::vector<int64_t>& shape,
         const int64_t* strides, const int64_t* nb_flat,
@@ -685,17 +496,8 @@ inline void scan_band_unpadded(
     const int ndim = static_cast<int>(shape.size());
     auto emit_pair = [ht_mask, primary, counts](uint64_t* h, T vi, T vj,
                                                   double di, double dj) {
-        (void)primary; (void)counts;  // unused when Mode == Off
         if (vj == 0 || vj == vi) return;
-        const uint64_t lo = static_cast<uint64_t>(vi < vj ? vi : vj);
-        const uint64_t hi = static_cast<uint32_t>(vi < vj ? vj : vi);
-        const uint64_t key = (lo << 32) | hi;
-        if constexpr (Mode == ReduceMode::Off) {
-            (void)di; (void)dj;
-            ht_insert(h, ht_mask, key);
-        } else {
-            ht_insert_acc<Mode>(h, primary, counts, ht_mask, key, di + dj);
-        }
+        ht_insert_acc<Mode>(h, primary, counts, ht_mask, pair_key(vi, vj), di + dj);
     };
     // Boundary scan kernel.
     //   Wrap=false (default): out-of-bounds neighbors are skipped — matches
@@ -708,7 +510,7 @@ inline void scan_band_unpadded(
         const T vi = lbl[flat];
         if (vi == 0) return;
         double di = 0;
-        if constexpr (Mode != ReduceMode::Off && Mode != ReduceMode::Count)
+        if constexpr (Mode != ReduceMode::Count)
             di = dist ? static_cast<double>(dist[flat]) : 0;
         for (int k = 0; k < n_nbs; ++k) {
             const int8_t* dc = nb_dc + k * ndim;
@@ -723,7 +525,7 @@ inline void scan_band_unpadded(
                     neigh_flat += nc * strides[d];
                 }
                 double dj = 0;
-                if constexpr (Mode != ReduceMode::Off && Mode != ReduceMode::Count)
+                if constexpr (Mode != ReduceMode::Count)
                     dj = dist ? static_cast<double>(dist[neigh_flat]) : 0;
                 emit_pair(ht, vi, lbl[neigh_flat], di, dj);
             } else {
@@ -737,7 +539,7 @@ inline void scan_band_unpadded(
                 }
                 if (valid) {
                     double dj = 0;
-                    if constexpr (Mode != ReduceMode::Off && Mode != ReduceMode::Count)
+                    if constexpr (Mode != ReduceMode::Count)
                     dj = dist ? static_cast<double>(dist[flat + nb_flat[k]]) : 0;
                     emit_pair(ht, vi, lbl[flat + nb_flat[k]], di, dj);
                 }
@@ -789,14 +591,9 @@ inline void scan_band_unpadded(
                 coords[inner] = x;
                 scan_pixel_checked(coords, inner_bit, row_base + x);
             }
-            if constexpr (Mode != ReduceMode::Off) {
-                scan_inner_axis_dispatch<T, Mode>(
-                    lbl + row_base, radius, W - radius, n_nbs, nb_flat, ht, ht_mask,
-                    dist ? dist + row_base : nullptr, primary, counts);
-            } else {
-                scan_inner_axis_dispatch<T>(
-                    lbl + row_base, radius, W - radius, n_nbs, nb_flat, ht, ht_mask);
-            }
+            scan_inner_axis_dispatch<T, Mode>(
+                lbl + row_base, radius, W - radius, n_nbs, nb_flat, ht, ht_mask,
+                dist ? dist + row_base : nullptr, primary, counts);
             for (int64_t x = W - radius; x < W; ++x) {
                 coords[inner] = x;
                 scan_pixel_checked(coords, inner_bit, row_base + x);
@@ -820,7 +617,7 @@ inline void scan_band_unpadded(
 // with primary (double) and counts (int32) arrays. Outputs the
 // reducer values via ``out_primary`` and ``out_counts`` (parallel to
 // the returned pair list).
-template <typename T, bool Wrap = false, ReduceMode Mode = ReduceMode::Off, typename Distance = int32_t>
+template <typename T, bool Wrap, ReduceMode Mode, typename Distance>
 inline std::vector<std::pair<int32_t, int32_t>>
 find_pairs_unpadded_impl(const T* lbl, const std::vector<int64_t>& shape,
                          int conn, uint64_t ht_size, int n_threads,
@@ -928,14 +725,10 @@ find_pairs_unpadded_impl(const T* lbl, const std::vector<int64_t>& shape,
                     if (src >= n_threads) continue;
                     uint64_t* dst_ht = hts_ptr + static_cast<size_t>(dst) * ht_size;
                     const uint64_t* src_ht = hts_ptr + static_cast<size_t>(src) * ht_size;
-                    if constexpr (Mode == ReduceMode::Off) {
-                        ht_merge(src_ht, dst_ht, ht_size);
-                    } else {
-                        ht_merge_acc<Mode>(
-                            src_ht, thread_primary(src), thread_counts(src),
-                            dst_ht, thread_primary(dst), thread_counts(dst),
-                            ht_size);
-                    }
+                    ht_merge_acc<Mode>(
+                        src_ht, thread_primary(src), thread_counts(src),
+                        dst_ht, thread_primary(dst), thread_counts(dst),
+                        ht_size);
                 }
             });
             stride *= 2;
@@ -946,10 +739,8 @@ find_pairs_unpadded_impl(const T* lbl, const std::vector<int64_t>& shape,
     const uint64_t* root = hts_ptr;
     const double*  root_p = primary_ptr;
     const int32_t* root_c = counts_ptr;
-    if constexpr (Mode != ReduceMode::Off) {
-        if (out_primary) out_primary->clear();
-        if (out_counts)  out_counts->clear();
-    }
+    if (out_primary) out_primary->clear();
+    if (out_counts)  out_counts->clear();
     for (uint64_t h = 0; h < ht_size; ++h) {
         const uint64_t key = root[h];
         if (key == HT_EMPTY) continue;
@@ -965,26 +756,6 @@ find_pairs_unpadded_impl(const T* lbl, const std::vector<int64_t>& shape,
     return out;
 }
 
-// Public entry point — dispatches on ``wrap`` only (the kernel itself is
-// fully ND). Unsupported ranks raise instead of silently losing edges.
-template <typename T>
-std::vector<std::pair<int32_t, int32_t>>
-find_pairs_nd_unpadded(const T* lbl, const std::vector<int64_t>& shape,
-                       int conn, uint64_t ht_size, int n_threads,
-                       ForkJoinPool& pool, bool wrap = false,
-                       int radius = 1,
-                       std::vector<uint64_t>* ht_scratch = nullptr) {
-    const int ndim = static_cast<int>(shape.size());
-    validate_neighborhood_ndim(ndim);
-    if (conn < 1 || conn > ndim) return {};
-    if (radius < 1) radius = 1;
-    return wrap
-        ? find_pairs_unpadded_impl<T, true >(lbl, shape, conn, ht_size, n_threads, pool,
-                                              static_cast<const int32_t*>(nullptr), nullptr, nullptr, radius, ht_scratch)
-        : find_pairs_unpadded_impl<T, false>(lbl, shape, conn, ht_size, n_threads, pool,
-                                              static_cast<const int32_t*>(nullptr), nullptr, nullptr, radius, ht_scratch);
-}
-
 // =============================================================================
 // Dual-emit variant for the soft_extra_edges auto-builder.
 //
@@ -998,14 +769,9 @@ find_pairs_nd_unpadded(const T* lbl, const std::vector<int64_t>& shape,
 // and the second HT init/merge/extract pass.
 //
 // Implementation: build_forward_neighbors_dual builds one combined offset
-// list at (soft_conn, soft_radius). build_forward_neighbors guarantees
-// stable_sort by Chebyshev distance — but offsets in the base kernel can
-// interleave with delta offsets (e.g. axial r=1 in base, axial r=2 in
-// delta, diagonals r=1 also in delta). So we *partition* the combined
-// list explicitly: base offsets first (n_base count), delta after, then
-// run two inner-axis dispatch calls per row interval — first for base,
-// second for delta. Pixel data stays in L1 between the two calls (rows
-// are at most ~8 KB on our test images).
+// list at (soft_conn, soft_radius), base offsets first (n_base of them),
+// and scan_band_unpadded_dual works out which of them a pixel must read.
+// With equal kernels the delta is empty and this is the plain scan.
 
 namespace detail {
 
@@ -1019,9 +785,8 @@ inline void build_forward_neighbors_dual(
         std::vector<int64_t>& strides_out,
         std::vector<int64_t>& nb_flat_out,
         std::vector<int8_t>& nb_dc_out,
-        int& n_base_out, int* n_delta_near_out = nullptr) {
+        int& n_base_out) {
     const int ndim = static_cast<int>(shape.size());
-    if (n_delta_near_out) *n_delta_near_out = 0;
     strides_out.assign(ndim, 1);
     for (int d = ndim - 2; d >= 0; --d) strides_out[d] = strides_out[d + 1] * shape[d + 1];
     nb_flat_out.clear();
@@ -1047,7 +812,6 @@ inline void build_forward_neighbors_dual(
         });
     for (auto& c : cands) {
         if (std::get<0>(c) == 0) ++n_base_out;
-        else if (std::get<1>(c) == 1 && n_delta_near_out) ++*n_delta_near_out;
         nb_flat_out.push_back(std::get<2>(c));
         for (int8_t v : std::get<3>(c)) nb_dc_out.push_back(v);
     }
@@ -1055,123 +819,154 @@ inline void build_forward_neighbors_dual(
 
 }  // namespace detail
 
-// Band scan emitting to two growable tables. Offsets 0..n_base-1 emit
-// to tb, n_base..n_nbs-1 to ts. A line during which either table
-// refused an insert is scanned again after the table grows; inserts are
-// idempotent, so the repeat only adds what was refused. Mode=Off only;
-// weighted reducers are not supported on the dual path (not needed for
-// soft).
+// Call visit(x) for every x in [0, n) where a[x] != b[x], in order. The
+// comparison is a plain loop that every compiler vectorizes.
+template <typename T, typename Visit>
+inline void for_each_difference(const T* a, const T* b, size_t n, Visit&& visit) {
+    constexpr size_t BLOCK = 256;
+    uint8_t differs[BLOCK];
+    for (size_t begin = 0; begin < n; begin += BLOCK) {
+        const size_t len = std::min(BLOCK, n - begin);
+        for (size_t i = 0; i < len; ++i) differs[i] = a[begin + i] != b[begin + i];
+        for_each_flag(differs, len, [&](size_t i) { visit(begin + i); });
+    }
+}
+
+// Band scan emitting to two growable tables: base offsets (0..n_base-1)
+// to tb, the soft-only rest to ts. Finds every pair, but reads far fewer
+// neighbors than there are offsets.
+//
+// Take a pixel x with label A, its neighbor y at offset o with label B,
+// and z, one step from x toward y along any axis o uses. If z carries A,
+// the pair also shows at the shorter offset z-y; if z carries B, it shows
+// at the unit offset x-z. Both offsets belong to the same kernel as o
+// (they use no more axes and no larger radius), so by induction on length
+// the pair is always found without o. Offset o is needed only where every
+// such z is a third label or background. So each axis is first swept for
+// pixels whose unit neighbor differs, and only those look at the longer
+// offsets that lead with that axis. These are grouped by the step along
+// their second axis, the group's gate: a gate pixel of label A rules out
+// the whole group, which leaves a flat boundary with one read per gate.
+// A soft pair whose shorter offset is a base offset is a hard pair, and
+// the driver removes hard pairs from the soft set. This holds in any
+// dimension, for any connectivity and radius, and on a wrapped axis.
+//
+// A line during which either table refused an insert is scanned again
+// after the table grows; inserts are idempotent, so the repeat only adds
+// what was refused.
 template <typename T, bool Wrap = false>
 inline void scan_band_unpadded_dual(
         const T* lbl, const std::vector<int64_t>& shape,
-        const int64_t* strides, const int64_t* nb_flat,
-        const int8_t* nb_dc, int n_base, int n_nbs, int n_delta_near,
-        int64_t line_start, int64_t line_end,
-        GrowTable& tb, GrowTable& ts, int radius) {
+        const int64_t* strides, const int8_t* nb_dc, int n_base, int n_nbs,
+        int64_t line_start, int64_t line_end, GrowTable& tb, GrowTable& ts) {
     const int ndim = static_cast<int>(shape.size());
-    const int n_delta = n_nbs - n_base;
-    auto emit = [](GrowTable& t, T vi, T vj) {
-        if (vj == 0 || vj == vi) return;
-        t.insert(pair_key(vi, vj));
-    };
-    // Same interior skip as the fast inner loop (see
-    // scan_inner_axis_dual_fast); an out-of-bounds near neighbor counts
-    // as "different" so the far offsets are still checked.
-    const int n_near = n_base + n_delta_near;
-    auto scan_pixel_checked = [&](const int64_t* coords, uint64_t bnd_mask, int64_t flat) {
-        const T vi = lbl[flat];
-        if (vi == 0) return;
-        bool all_same = true;
-        for (int k = 0; k < n_nbs; ++k) {
-            if (k == n_near && all_same) break;
-            const int8_t* dc = nb_dc + k * ndim;
-            GrowTable& t = k < n_base ? tb : ts;
-            if constexpr (Wrap) {
-                int64_t neigh_flat = 0;
-                for (int d = 0; d < ndim; ++d) {
-                    int64_t nc = coords[d] + dc[d];
-                    // A radius larger than the axis needs a real modulo,
-                    // not a single wrap-around.
-                    nc %= shape[d];
-                    if (nc < 0) nc += shape[d];
-                    neigh_flat += nc * strides[d];
-                }
-                const T vj = lbl[neigh_flat];
-                if (vj != vi) all_same = false;
-                emit(t, vi, vj);
-            } else {
-                bool valid = true;
-                uint64_t m = bnd_mask;
-                while (m) {
-                    const int d = ctz_u64(m);
-                    m &= m - 1;
-                    const int64_t nc = coords[d] + dc[d];
-                    if (nc < 0 || nc >= shape[d]) { valid = false; break; }
-                }
-                if (valid) {
-                    const T vj = lbl[flat + nb_flat[k]];
-                    if (vj != vi) all_same = false;
-                    emit(t, vi, vj);
-                } else {
-                    all_same = false;
-                }
-            }
-        }
-    };
     const int inner = ndim - 1;
     const int64_t W = shape[inner];
-    const uint64_t inner_bit = uint64_t{1} << inner;
-    // Every active outer coordinate is decoded below; the inner one
-    // is assigned by the pixel loop. Do not clear unused rank capacity.
-    int64_t coords[FIND_PAIRS_MAX_NDIM];
-    int64_t q = line_start;
-    for (int d = inner - 1; d >= 0; --d) {
+
+    // Per leading axis: the unit step, then the longer offsets behind
+    // their gates. An offset along one axis has the unit step as its gate.
+    struct Offset { std::vector<int> dc; GrowTable* table; };
+    struct Gate { std::vector<int> dc; std::vector<Offset> offsets; };
+    struct Axis { Offset unit; std::vector<Gate> gates; };
+    std::vector<Axis> axes(ndim);
+    int64_t reach = 0;   // farthest step along the inner axis
+    for (int k = 0; k < n_nbs; ++k) {
+        const std::vector<int> dc(nb_dc + k * ndim, nb_dc + (k + 1) * ndim);
+        reach = std::max<int64_t>(reach, std::abs(dc[inner]));
+        int lead = 0, length = 0, second = -1;
+        while (dc[lead] == 0) ++lead;
+        for (int d = 0; d < ndim; ++d) {
+            length += std::abs(dc[d]);
+            if (d > lead && dc[d] && second < 0) second = d;
+        }
+        GrowTable* const table = k < n_base ? &tb : &ts;
+        Axis& axis = axes[lead];
+        if (length == 1) { axis.unit = {dc, table}; continue; }
+        std::vector<int> gate(ndim, 0);
+        gate[second < 0 ? lead : second] = second < 0 || dc[second] > 0 ? 1 : -1;
+        size_t g = 0;
+        while (g < axis.gates.size() && axis.gates[g].dc != gate) ++g;
+        if (g == axis.gates.size()) axis.gates.push_back({gate, {}});
+        axis.gates[g].offsets.push_back({dc, table});
+    }
+    // The same offsets on one line, as distances from a pixel: each gate is
+    // followed by its ``count`` offsets. ``step`` is the inner-axis part.
+    struct Step { ptrdiff_t flat; int64_t step; GrowTable* table; int count; };
+    std::vector<Step> steps;
+
+    std::vector<int64_t> coords(ndim, 0);
+    for (int64_t d = inner - 1, q = line_start; d >= 0; --d) {
         coords[d] = q % shape[d];
         q /= shape[d];
     }
-    auto scan_line = [&](int64_t line) {
-        uint64_t outer_bnd = 0;
+    // Place an offset on the current line; false if it leaves the image.
+    auto place = [&](const std::vector<int>& dc, GrowTable* table, Step& out) {
+        int64_t flat = dc[inner];
         for (int d = 0; d < inner; ++d) {
-            if (coords[d] < radius || coords[d] >= shape[d] - radius)
-                outer_bnd |= (uint64_t{1} << d);
+            int64_t c = coords[d] + dc[d];
+            if constexpr (Wrap) c = ((c % shape[d]) + shape[d]) % shape[d];
+            else if (c < 0 || c >= shape[d]) return false;
+            flat += (c - coords[d]) * strides[d];
         }
-        const int64_t row_base = line * W;
-        if (outer_bnd != 0 || W < 2 * radius + 1) {
-            for (int64_t x = 0; x < W; ++x) {
-                const uint64_t bnd = outer_bnd |
-                    ((x < radius || x >= W - radius) ? inner_bit : 0u);
-                coords[inner] = x;
-                scan_pixel_checked(coords, bnd, row_base + x);
+        out = {static_cast<ptrdiff_t>(flat), dc[inner], table, 0};
+        return true;
+    };
+    auto scan_line = [&](const T* row) {
+        for (const Axis& axis : axes) {
+            Step unit, step;
+            // Without its unit step no longer offset fits either.
+            if (axis.unit.dc.empty() || !place(axis.unit.dc, axis.unit.table, unit)) continue;
+            steps.clear();
+            for (const Gate& gate : axis.gates) {
+                if (!place(gate.dc, nullptr, step)) continue;
+                const size_t head = steps.size();
+                steps.push_back(step);
+                for (const Offset& o : gate.offsets)
+                    if (place(o.dc, o.table, step)) steps.push_back(step);
+                steps[head].count = static_cast<int>(steps.size() - head - 1);
             }
-            return;
-        }
-        for (int64_t x = 0; x < radius; ++x) {
-            coords[inner] = x;
-            scan_pixel_checked(coords, inner_bit, row_base + x);
-        }
-        // Fast inner-axis interval: single per-pixel walk that checks
-        // base offsets AND delta offsets in one loop body (vi loaded
-        // once, both inner sub-loops fully unrolled).
-        if (n_base > 0 && n_delta > 0) {
-            scan_inner_axis_dual_dispatch<T>(
-                lbl + row_base, radius, W - radius, n_base, n_delta,
-                nb_flat, n_delta_near, tb, ts);
-        } else if (n_base > 0 || n_delta > 0) {
-            // One of the two kernels is empty (the soft kernel adds no
-            // offsets, or no base was requested); the runtime loop
-            // handles either count being zero.
-            scan_inner_axis_dual_runtime<T>(
-                lbl + row_base, radius, W - radius, n_base, n_delta,
-                nb_flat, n_delta_near, tb, ts);
-        }
-        for (int64_t x = W - radius; x < W; ++x) {
-            coords[inner] = x;
-            scan_pixel_checked(coords, inner_bit, row_base + x);
+            const Step* const first = steps.data();
+            const Step* const last = first + steps.size();
+            // Consecutive boundary pixels mostly repeat the same pair.
+            uint64_t last_key = HT_EMPTY;
+            auto visit = [&](size_t i, T z) {
+                const T a = row[i];
+                if (a == 0) return;
+                if (z != 0) {
+                    const uint64_t key = pair_key(a, z);
+                    if (key != last_key) unit.table->insert(last_key = key);
+                }
+                const int64_t x = static_cast<int64_t>(i);
+                const bool edge = x < reach || x >= W - reach;
+                // Read a step's pixel; one outside the image reads as A.
+                auto at = [&](const Step& s) {
+                    ptrdiff_t to = static_cast<ptrdiff_t>(i) + s.flat;
+                    if (edge) {
+                        const int64_t c = x + s.step;
+                        if constexpr (Wrap) to += static_cast<ptrdiff_t>(((c % W) + W) % W - c);
+                        else if (c < 0 || c >= W) return a;
+                    }
+                    return row[to];
+                };
+                for (const Step* gate = first; gate != last; gate += 1 + gate->count) {
+                    const T w = at(*gate);
+                    if (w == a) continue;
+                    for (const Step* s = gate + 1; s <= gate + gate->count; ++s) {
+                        const T b = at(*s);
+                        if ((b == a) | (b == z) | (b == w) | (b == 0)) continue;
+                        s->table->insert(pair_key(a, b));
+                    }
+                }
+            };
+            const T* const next = row + unit.flat;
+            for_each_difference(row, next, static_cast<size_t>(W - unit.step),
+                                [&](size_t i) { visit(i, next[i]); });
+            if (Wrap && unit.step && row[W - 1] != row[0]) visit(static_cast<size_t>(W - 1), row[0]);
         }
     };
     for (int64_t line = line_start; line < line_end; ++line) {
         for (;;) {
-            scan_line(line);
+            scan_line(lbl + line * W);
             if (!tb.refused() && !ts.refused()) break;
             if (tb.refused()) tb.grow(tb.limit + 1);
             if (ts.refused()) ts.grow(ts.limit + 1);
@@ -1182,6 +977,34 @@ inline void scan_band_unpadded_dual(
             --d;
         }
     }
+}
+
+// Sort distinct (lo, hi) pairs: one counting pass on lo, then the few
+// partners of each label among themselves. Label values far apart or
+// negative take the general sort.
+inline void sort_pairs(std::vector<std::pair<int32_t, int32_t>>& pairs) {
+    int32_t least = 0, most = 0;
+    for (const auto& p : pairs) {
+        least = std::min(least, p.first);
+        most = std::max(most, p.first);
+    }
+    if (least < 0 || static_cast<size_t>(most) / 4 > pairs.size()) {
+        std::sort(pairs.begin(), pairs.end());
+        return;
+    }
+    // Before the pass end[lo] is where lo's run starts, after it where it ends.
+    std::vector<size_t> end(static_cast<size_t>(most) + 2, 0);
+    for (const auto& p : pairs) ++end[static_cast<size_t>(p.first) + 1];
+    for (size_t lo = 1; lo < end.size(); ++lo) end[lo] += end[lo - 1];
+    std::vector<std::pair<int32_t, int32_t>> out(pairs.size());
+    for (const auto& p : pairs) out[end[static_cast<size_t>(p.first)]++] = p;
+    auto run = out.begin();
+    for (const size_t e : end) {
+        const auto stop = out.begin() + static_cast<ptrdiff_t>(e);
+        std::sort(run, stop);
+        run = stop;
+    }
+    pairs.swap(out);
 }
 
 // Merge every key of ``src`` into ``dst``, first growing ``dst`` so the
@@ -1215,20 +1038,11 @@ inline void find_pairs_dual_unpadded_impl(
     std::vector<int64_t> nb_flat;
     std::vector<int8_t> nb_dc;
     int n_base = 0;
-    int n_delta_near = 0;
     detail::build_forward_neighbors_dual(
         shape, base_conn, base_radius, soft_conn, soft_radius,
-        strides, nb_flat, nb_dc, n_base, &n_delta_near);
+        strides, nb_flat, nb_dc, n_base);
     const int n_nbs = static_cast<int>(nb_flat.size());
     if (n_nbs == 0) return;
-    // The interior skip (scan_inner_axis_dual_fast) is exact only up to
-    // soft radius 2: beyond that a far pair's witness chain can pass
-    // through a third label. NCOLOR_NO_INTERIOR_SKIP=1 disables it for
-    // A/B checks.
-    static const bool no_skip = std::getenv("NCOLOR_NO_INTERIOR_SKIP") != nullptr;
-    if (no_skip || soft_radius > 2) n_delta_near = n_nbs - n_base;
-    const int radius = std::max(1, soft_radius);
-
     int64_t n_lines = 1;
     for (size_t d = 0; d + 1 < shape.size(); ++d) n_lines *= shape[d];
     const int n_bands = (n_threads == 1 || n_lines < 2) ? 1 : n_threads;
@@ -1249,9 +1063,8 @@ inline void find_pairs_dual_unpadded_impl(
         tb[0].reset(&store[0], base0);
         ts[0].reset(&store[1], soft0);
         scan_band_unpadded_dual<T, Wrap>(
-            lbl, shape, strides.data(), nb_flat.data(),
-            nb_dc.data(), n_base, n_nbs, n_delta_near, 0, n_lines,
-            tb[0], ts[0], radius);
+            lbl, shape, strides.data(), nb_dc.data(), n_base, n_nbs,
+            0, n_lines, tb[0], ts[0]);
     } else {
         std::atomic<int> next{0};
         const int64_t per = (n_lines + n_bands - 1) / n_bands;
@@ -1264,9 +1077,8 @@ inline void find_pairs_dual_unpadded_impl(
                 const int64_t line1 = std::min(line0 + per, n_lines);
                 if (line0 < line1) {
                     scan_band_unpadded_dual<T, Wrap>(
-                        lbl, shape, strides.data(), nb_flat.data(),
-                        nb_dc.data(), n_base, n_nbs, n_delta_near, line0, line1,
-                        tb[t], ts[t], radius);
+                        lbl, shape, strides.data(), nb_dc.data(), n_base, n_nbs,
+                        line0, line1, tb[t], ts[t]);
                 }
             }
         });

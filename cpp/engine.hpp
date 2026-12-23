@@ -1757,8 +1757,6 @@ private:
                                     max_label, connect_radius);
                 auto soft_all = find_pairs_(expanded, graph_shape, soft_conn, wrap,
                                             max_label, soft_radius);
-                std::sort(pairs.begin(), pairs.end());
-                std::sort(soft_all.begin(), soft_all.end());
                 fused_soft_pairs_.clear();
                 std::set_difference(
                     soft_all.begin(), soft_all.end(),
@@ -1784,7 +1782,7 @@ private:
             // determinism + matches the legacy weight-find_pairs path
             // that emitted in canonical order via sort+unique.
             if (wobj == 0) {
-                std::sort(pairs.begin(), pairs.end());
+                sort_pairs(pairs);
             } else {
                 // Keep measurements aligned while canonicalizing edge order.
                 std::vector<size_t> order(pairs.size());
@@ -1806,7 +1804,6 @@ private:
                 (min_contact > 1 || soft_conn > conn || soft_radius > connect_radius)) {
                 auto soft_all = find_pairs_(expanded, graph_shape, soft_conn, wrap,
                                             max_label, soft_radius);
-                std::sort(soft_all.begin(), soft_all.end());
                 std::set_difference(soft_all.begin(), soft_all.end(),
                                     pairs.begin(), pairs.end(),
                                     std::back_inserter(fused_soft_pairs_));
@@ -2160,35 +2157,20 @@ private:
         return max_label;
     }
 
-    // Find adjacency pairs in an int32 label image. Sizes the hashtable
-    // from the (ndim, conn) connectivity's forward-neighbor count and
-    // the maximum label value, then dispatches to the ND scan kernel.
-    // Returns {} for an empty input (max_label == 0).
+    // Adjacent pairs of an int32 label image, sorted: the fused scan with
+    // nothing beyond the hard kernel. Returns {} when max_label is 0.
     std::vector<std::pair<int32_t, int32_t>> find_pairs_(
             const int32_t* labels, const std::vector<int64_t>& shape,
             int conn, bool wrap, int32_t max_label, int radius = 1) {
-        if (max_label == 0) return {};
-        const int ndim = static_cast<int>(shape.size());
-        const int64_t n_fwd = detail::count_forward_neighbors(
-            shape, conn, radius);
-        uint64_t ht_size = initial_ht_size_(ndim, n_fwd, max_label);
-        // Retry-on-full: the number of DISTINCT adjacency edges is not
-        // bounded by n_fwd*max_label - a dense ND Voronoi cell can be
-        // face-adjacent to many more neighbors than 2*n_fwd (3D Poisson-
-        // Voronoi mean degree ≈ 15.5 vs 2*n_fwd=6 at conn=1). If the
-        // estimate is low the open-addressing table fills to 100%; the
-        // bounded probe (ht_probe) then drops edges rather than spinning.
-        // out.size() == occupancy, so out.size() == ht_size means the
-        // table filled and an edge may have been dropped - double and
-        // retry. Terminates: distinct edges ≤ max_label², finite.
-        for (;;) {
-            auto out = find_pairs_nd_unpadded<int32_t>(
-                labels, shape, conn,
-                ht_size, n_threads_, pool_->pool, wrap, radius,
-                &fp_ht_buf_);
-            if (out.size() < ht_size || ht_size >= HT_SIZE_CAP) return out;
-            ht_size <<= 1;
-        }
+        std::vector<std::pair<int32_t, int32_t>> pairs, none;
+        if (max_label == 0) return pairs;
+        const int64_t n_fwd = detail::count_forward_neighbors(shape, conn, radius);
+        const uint64_t hint = initial_ht_size_(static_cast<int>(shape.size()), n_fwd, max_label);
+        find_pairs_dual_nd_unpadded<int32_t>(
+            labels, shape, conn, radius, conn, radius, hint, /*soft_hint=*/1,
+            n_threads_, pool_->pool, wrap, pairs, none, &fp_dual_ht_bufs_);
+        sort_pairs(pairs);
+        return pairs;
     }
 
     // Seed hashtable size for find_pairs. 2*n_fwd*max_label is correct for

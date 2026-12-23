@@ -86,6 +86,18 @@ inline void build_csr_from_pairs_weighted(
     }
 }
 
+// A set of colors. Up to 64 it is one 64-bit word on every target;
+// std::bitset would use the platform's word, which is half that in
+// WebAssembly, and checks each index.
+template <size_t PaletteSize>
+struct ColorSet {
+    uint64_t words[(PaletteSize + 63) / 64] = {};
+    static constexpr size_t word(uint8_t c) { return PaletteSize <= 64 ? 0 : c / 64; }
+    void add(uint8_t c) { words[word(c)] |= uint64_t{1} << (c % 64); }
+    bool has(uint8_t c) const { return words[word(c)] >> (c % 64) & 1; }
+    bool operator==(const ColorSet& o) const { return std::equal(std::begin(words), std::end(words), o.words); }
+};
+
 // Active queue-based coloring kernel used by serial and parallel attempts.
 // The historical "legacy" name is retained. Returns true if nodes got a
 // non-zero color before max_iter; false if the queue still had pending
@@ -227,8 +239,8 @@ inline bool color_graph_csr_legacy_impl(
         }
     }
 
-    std::bitset<PaletteSize> fullmask;
-    for (int c = 1; c <= n_colors; ++c) fullmask.set(c);
+    ColorSet<PaletteSize> fullmask;
+    for (int c = 0; c <= n_colors; ++c) fullmask.add(static_cast<uint8_t>(c));
     int64_t count = 0;
     while (head < tail && count < max_iter) {
         const int32_t u = q[head++];
@@ -237,15 +249,12 @@ inline bool color_graph_csr_legacy_impl(
 
         const int32_t row_beg = indptr[u];
         const int32_t row_end = indptr[u + 1];
-        std::bitset<PaletteSize> mask;
-        bool all_present = false;
-        for (int32_t k = row_beg; k < row_end; ++k) {
-            const uint8_t cv = colors[indices[k]];
-            if (cv != 0) {
-                mask.set(cv);
-                if (mask == fullmask) { all_present = true; break; }
-            }
-        }
+        // Color 0 (not colored yet) counts as present, so that no neighbor
+        // needs a branch.
+        ColorSet<PaletteSize> mask;
+        mask.add(0);
+        for (int32_t k = row_beg; k < row_end; ++k) mask.add(colors[indices[k]]);
+        const bool all_present = mask == fullmask;
 
         uint8_t csel = 0;
         if (!all_present) {
@@ -271,7 +280,7 @@ inline bool color_graph_csr_legacy_impl(
                     ? balance_coeff * w_local : 0.0;
                 double best_score = (weight_obj > 0) ? -1e30 : 1e30;
                 for (int32_t c = 1; c <= n_colors; ++c) {
-                    if (mask.test(c)) continue;
+                    if (mask.has(static_cast<uint8_t>(c))) continue;
                     double score = 0.0;
                     for (int32_t k = row_beg; k < row_end; ++k) {
                         const uint8_t cv = colors[indices[k]];
@@ -300,7 +309,7 @@ inline bool color_graph_csr_legacy_impl(
                 // a near-uniform 4-color distribution.
                 int32_t best = 2147483647;
                 for (int32_t c = 1; c <= n_colors; ++c) {
-                    if (mask.test(c)) continue;
+                    if (mask.has(static_cast<uint8_t>(c))) continue;
                     if (color_counts[c] < best) {
                         best = color_counts[c];
                         csel = static_cast<uint8_t>(c);
@@ -309,13 +318,14 @@ inline bool color_graph_csr_legacy_impl(
             } else {
                 // Lowest-numbered valid color (bit-identical with numba).
                 for (int32_t c = 1; c <= n_colors; ++c) {
-                    if (!mask.test(c)) { csel = static_cast<uint8_t>(c); break; }
+                    if (!mask.has(static_cast<uint8_t>(c))) { csel = static_cast<uint8_t>(c); break; }
                 }
             }
             counter[u] = 0;
         } else {
             // Tally colors among neighbors, pick least-used (excluding u's current).
-            int32_t cnt[PaletteSize] = {};  // One counter per representable color.
+            int32_t cnt[PaletteSize];  // One counter per representable color.
+            std::fill_n(cnt, n_colors + 1, 0);
             for (int32_t k = row_beg; k < row_end; ++k) {
                 const uint8_t cv = colors[indices[k]];
                 if (cv != 0) cnt[cv] += 1;

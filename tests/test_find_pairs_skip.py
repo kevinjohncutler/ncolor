@@ -1,16 +1,10 @@
-"""The soft-kernel interior skip must not change the pair sets.
+"""The adjacency scan must see the pairs that reading every offset sees.
 
-The fused hard-plus-soft adjacency scan skips the distance-2 soft
-offsets for pixels whose distance-1 neighbors all share their label.
-``NCOLOR_NO_INTERIOR_SKIP=1`` turns the skip off; it is read once per
-process, so the reference run happens in a subprocess. Hard pairs come
-from ``connect``, soft pairs from the engine's ``get_last_soft_pairs``.
+The scan skips offsets whose pair must show up at a shorter one, so the
+reference here reads all of them. Hard pairs come from ``connect``, soft
+pairs from the engine's ``get_last_soft_pairs``.
 """
-import json
-import os
-import subprocess
-import sys
-import textwrap
+import itertools
 
 import numpy as np
 import pytest
@@ -41,41 +35,34 @@ def _image(shape, seed):
     return m
 
 
-def _pairs(shape, seed, wrap):
-    m = _image(shape, seed)
-    ncolor.label(m, expand=False, wrap=wrap)
-    soft = _get_solver().get_last_soft_pairs()
-    hard = ncolor.connect(m)
-    return sorted(map(tuple, hard.tolist())), sorted(map(tuple, soft.tolist()))
+def _reference(m, conn, radius, wrap):
+    """Every pair of labels within ``radius`` along at most ``conn`` axes."""
+    pairs = set()
+    for offset in itertools.product(range(-radius, radius + 1), repeat=m.ndim):
+        if not 1 <= np.count_nonzero(offset) <= conn:
+            continue
+        if wrap:
+            a, b = m, np.roll(m, offset, axis=tuple(range(m.ndim)))
+        elif any(abs(o) >= n for o, n in zip(offset, m.shape)):
+            continue
+        else:
+            a = m[tuple(slice(max(0, o), n + min(0, o)) for o, n in zip(offset, m.shape))]
+            b = m[tuple(slice(max(0, -o), n + min(0, -o)) for o, n in zip(offset, m.shape))]
+        touch = (a != b) & (a != 0) & (b != 0)
+        both = np.stack([np.minimum(a, b)[touch], np.maximum(a, b)[touch]], axis=1)
+        pairs.update(map(tuple, np.unique(both, axis=0).tolist()))
+    return pairs
 
 
-_REFERENCE = textwrap.dedent(
-    """
-    import json, sys
-    sys.path.insert(0, sys.argv[1])
-    from test_find_pairs_skip import _CASES, _pairs
-    print(json.dumps([_pairs(*c) for c in _CASES]))
-    """
-)
-
-
-@pytest.fixture(scope="module")
-def reference():
-    env = dict(os.environ, NCOLOR_NO_INTERIOR_SKIP="1", NCOLOR_NO_CALIBRATE="1")
-    proc = subprocess.run([sys.executable, "-c", _REFERENCE, os.path.dirname(__file__)],
-                          capture_output=True, text=True, env=env, timeout=300)
-    assert proc.returncode == 0, proc.stderr[-2000:]
-    return json.loads(proc.stdout)
-
-
-@pytest.mark.parametrize("idx", range(len(_CASES)))
-def test_pair_sets_match_the_unskipped_scan(reference, idx):
-    shape, seed, wrap = _CASES[idx]
-    hard, soft = _pairs(shape, seed, wrap)
-    ref_hard, ref_soft = reference[idx]
-    assert hard == [tuple(p) for p in ref_hard]
-    assert soft == [tuple(p) for p in ref_soft]
-    assert all(1 <= a < b for a, b in soft), "soft pairs are (lo, hi) label ids"
+@pytest.mark.parametrize("shape,seed,wrap", _CASES)
+def test_pair_sets_match_reading_every_offset(shape, seed, wrap):
+    m = ncolor.format_labels(_image(shape, seed)).astype(np.int32)
+    ncolor.label(m, expand=False, format_input=False, wrap=wrap)
+    soft = [tuple(p) for p in _get_solver().get_last_soft_pairs().tolist()]
+    assert len(soft) == len(set(soft))
+    assert set(soft) == _reference(m, 2, 2, wrap) - _reference(m, 1, 1, wrap)
+    if not wrap:
+        assert ncolor.connect(m).tolist() == sorted(map(list, _reference(m, 1, 1, False)))
 
 
 def test_soft_pairs_exclude_hard_pairs():

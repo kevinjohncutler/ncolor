@@ -2,8 +2,8 @@
 Fork-Join Thread Pool for parallel dispatch.
 
 Sense-reversing centralized barrier with a wait-on-address idle path:
-  * **Spin** (FORKJOIN_SPIN_PAUSES pauses) catches tight back-to-back
-    fork-join cycles within microseconds.
+  * **Spin** (FORKJOIN_SPIN_PAUSES pauses, about 100 us) catches the next
+    fork-join of the same call within a microsecond or two.
   * After the spin window expires, workers wait on the barrier sense
     via a kernel wait-on-address primitive:
       - macOS:  ``__ulock_wait(UL_COMPARE_AND_WAIT, ...)``
@@ -126,21 +126,28 @@ inline void wake_all(int* addr) {
 #elif defined(__aarch64__) || defined(_M_ARM64)
   #ifdef _MSC_VER
     #include <intrin.h>
-    #define FORKJOIN_PAUSE() __yield()
+    #define FORKJOIN_PAUSE() __isb(_ARM64_BARRIER_SY)
   #else
-    #define FORKJOIN_PAUSE() __asm__ __volatile__("yield")
+    #define FORKJOIN_PAUSE() __asm__ __volatile__("isb")
   #endif
 #else
   #define FORKJOIN_PAUSE() ((void)0)
 #endif
 
-// How many CPU pauses to spin before falling back to the kernel
-// wait-on-address. ~10 ns/pause on Apple Silicon, ~30 ns on x86_64 --
-// long enough to cover tight back-to-back fork-join cycles within
-// microseconds, short enough that genuinely idle pools fall through
-// to the kernel wait (which costs ~0%% CPU once parked).
+// How many pauses to spin before falling back to the kernel
+// wait-on-address: a window of roughly 100 us, long enough to cover the
+// serial stretches between two parallel steps of one call (waking parked
+// workers costs 20 to 100 us each time), short enough that genuinely idle
+// pools fall through to the kernel wait (~0% CPU once parked). On arm64
+// the pause is ``isb``; ``yield`` is a no-op there and the window would
+// last 2 us. WebAssembly has no pause at all, only the load, so it counts
+// further.
 #ifndef FORKJOIN_SPIN_PAUSES
+#if defined(__EMSCRIPTEN__)
+#define FORKJOIN_SPIN_PAUSES 131072
+#else
 #define FORKJOIN_SPIN_PAUSES 8192
+#endif
 #endif
 
 class ForkJoinPool {

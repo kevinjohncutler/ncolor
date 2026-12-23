@@ -6,6 +6,7 @@
 #include <memory>
 #include <new>
 #include <random>
+#include <set>
 #include "expand_lp.hpp"
 #include "expand_clean.hpp"
 #include "connect.hpp"
@@ -693,6 +694,111 @@ static void check_growing_dual_tables(ForkJoinPool& pool) {
     }
 }
 
+// The dual scan skips every offset whose pair must show up elsewhere. Check
+// both pair sets against reading all offsets of all pixels, on random blocky
+// images with thin gaps, for several kernels and for axes shorter than the
+// radius.
+static void check_dual_scan_is_exhaustive(ForkJoinPool& pool) {
+    std::mt19937 rng(3);
+    struct Kernel { int base_conn, base_radius, soft_conn, soft_radius; };
+    for (const std::vector<int64_t>& shape : std::vector<std::vector<int64_t>>{
+             {1, 9}, {2, 11}, {23, 31}, {3, 300}, {1, 7, 9}, {9, 11, 13}, {5, 4, 6, 7}}) {
+        const int ndim = int(shape.size());
+        int64_t total = 1;
+        for (int64_t e : shape) total *= e;
+        for (int round = 0; round < 6; ++round) {
+            // Boxes painted over each other; later rounds use smaller ones
+            // and more background.
+            std::vector<int32_t> lbl(total, 0);
+            const int boxes = int(total / (round < 3 ? 12 : 4)) + 2;
+            for (int32_t b = 1; b <= boxes; ++b) {
+                std::vector<int64_t> lo(ndim), hi(ndim);
+                for (int d = 0; d < ndim; ++d) {
+                    lo[d] = int64_t(rng() % shape[d]);
+                    hi[d] = std::min<int64_t>(shape[d], lo[d] + 1 + rng() % (round < 3 ? 5 : 2));
+                }
+                for (int64_t i = 0; i < total; ++i) {
+                    int64_t rem = i;
+                    bool inside = true;
+                    for (int d = ndim - 1; d >= 0; --d) {
+                        inside &= rem % shape[d] >= lo[d] && rem % shape[d] < hi[d];
+                        rem /= shape[d];
+                    }
+                    if (inside) lbl[i] = b;
+                }
+            }
+            if (round % 3 == 2) for (int32_t& v : lbl) if (rng() % 4 == 0) v = 0;
+            for (const Kernel& k : std::vector<Kernel>{{1, 1, 2, 2}, {1, 1, 1, 1}, {2, 1, 2, 2},
+                                                       {1, 1, 1, 3}, {1, 2, 2, 3}, {2, 2, 2, 2},
+                                                       {1, 1, ndim, 2}, {ndim, 1, ndim, 1}}) {
+                const int r = k.soft_radius;
+                int64_t offsets = 1;
+                for (int d = 0; d < ndim; ++d) offsets *= 2 * r + 1;
+                for (bool wrap : {false, true}) {
+                    std::set<std::pair<int32_t, int32_t>> base, soft;
+                    for (int64_t o = 0; o < offsets; ++o) {
+                        std::vector<int64_t> dc(ndim);
+                        int axes = 0, reach = 0;
+                        int64_t rem = o;
+                        for (int d = 0; d < ndim; ++d) {
+                            dc[d] = rem % (2 * r + 1) - r;
+                            rem /= 2 * r + 1;
+                            axes += dc[d] != 0;
+                            reach = std::max<int>(reach, int(std::abs(dc[d])));
+                        }
+                        if (axes > k.soft_conn) continue;
+                        const bool in_base = axes <= k.base_conn && reach <= k.base_radius;
+                        for (int64_t i = 0; i < total; ++i) {
+                            int64_t j = 0, scale = 1, left = i;
+                            bool inside = lbl[i] != 0;
+                            for (int d = ndim - 1; d >= 0 && inside; --d) {
+                                int64_t c = left % shape[d] + dc[d];
+                                left /= shape[d];
+                                if (wrap) c = ((c % shape[d]) + shape[d]) % shape[d];
+                                inside = c >= 0 && c < shape[d];
+                                j += c * scale;
+                                scale *= shape[d];
+                            }
+                            if (!inside || !lbl[j] || lbl[i] == lbl[j]) continue;
+                            (in_base ? base : soft).insert(
+                                {std::min(lbl[i], lbl[j]), std::max(lbl[i], lbl[j])});
+                        }
+                    }
+                    for (const auto& pair : base) soft.erase(pair);
+                    for (int threads : {1, 3}) {
+                        std::vector<std::pair<int32_t, int32_t>> b, s;
+                        find_pairs_dual_nd_unpadded<int32_t>(lbl.data(), shape, k.base_conn,
+                            k.base_radius, k.soft_conn, k.soft_radius, 1, 1, threads, pool, wrap, b, s);
+                        std::sort(b.begin(), b.end());
+                        std::sort(s.begin(), s.end());
+                        assert(std::equal(b.begin(), b.end(), base.begin(), base.end()));
+                        assert(std::equal(s.begin(), s.end(), soft.begin(), soft.end()));
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void check_pair_sort() {
+    std::mt19937 rng(9);
+    for (int64_t largest : {int64_t{1}, int64_t{40}, int64_t{3000}, int64_t{INT32_MAX}}) {
+        for (int32_t shift : {0, 25}) {   // 25 makes some labels negative
+            for (size_t n : {size_t{0}, size_t{1}, size_t{7}, size_t{5000}}) {
+                std::set<std::pair<int32_t, int32_t>> want;
+                for (size_t i = 0; i < n; ++i) {
+                    const int32_t a = int32_t(rng() % largest) - shift, b = int32_t(rng() % largest) - shift;
+                    if (a != b) want.insert({std::min(a, b), std::max(a, b)});
+                }
+                std::vector<std::pair<int32_t, int32_t>> pairs(want.begin(), want.end());
+                std::shuffle(pairs.begin(), pairs.end(), rng);
+                sort_pairs(pairs);
+                assert(std::equal(pairs.begin(), pairs.end(), want.begin(), want.end()));
+            }
+        }
+    }
+}
+
 // Slots must depend on both labels of a pair. One region touching thousands
 // of cells is the case that used to send every key to a single slot.
 static void check_pair_slots_spread() {
@@ -772,6 +878,7 @@ static void check_first_pass_row() {
 
 int main() {
     check_pair_slots_spread();
+    check_pair_sort();
     check_gap_sweep<true, false>();
     check_gap_sweep<true, true>();
     check_gap_sweep<false, false>();
@@ -801,6 +908,7 @@ int main() {
     ForkJoinPool pool(2);
     check_wide_clean(pool);
     check_growing_dual_tables(pool);
+    check_dual_scan_is_exhaustive(pool);
     check_weights<ReduceMode::Min>(pool);
     check_weights<ReduceMode::Max>(pool);
     check_weights<ReduceMode::Mean>(pool);

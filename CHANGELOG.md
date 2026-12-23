@@ -29,6 +29,11 @@ and versions follow [semantic versioning](https://semver.org/).
   thread. All 22 benchmark images now get the same coloring at 1 and 8
   threads. Graphs hard enough to reach the search's time limits can still
   differ.
+- `connect` returns its pairs sorted. The pairs are the same as before, but
+  used to come in hash table order. Sorting costs about 0.3 ms for a dense
+  128 x 128 x 128 volume.
+- The environment variable `NCOLOR_NO_INTERIOR_SKIP` is gone, along with the
+  scan it controlled.
 
 ### Performance
 
@@ -46,6 +51,20 @@ Measured against 2.3.0 on an Apple M1 Ultra and an AMD Threadripper PRO
   two of the 22 benchmark images went from 164 to 13 ms and from 203 to
   45 ms. Abstract graphs that reach the time limits take up to 1.6x as
   long.
+
+The next entries were measured on an Apple M1 Ultra and an M5 Max. On top of
+the ones above, they make `label` 1.15x to 1.75x faster on one thread, most for
+dense 3D tissue, with the same colors.
+
+- The neighbor scan compares whole rows at a time, and looks at longer
+  offsets only where the shorter ones found a border.
+- The coloring kernel keeps the colors of a vertex's neighbors in one
+  machine word when the palette fits.
+- The tabu search tracks which vertices are in conflict instead of looking
+  for them among all vertices in every step.
+- On Apple Silicon, idle workers wait long enough to catch the next step.
+  They used to go to sleep after about 2 microseconds, and waking them cost
+  about 20 microseconds per step.
 
 ## [2.3.0] - 2026-09-27
 

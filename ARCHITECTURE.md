@@ -119,13 +119,16 @@ A few choices that aren't obvious from the code itself:
    `@njit(parallel=True)` model paid 14–43 ms of fan-out per parallel
    region on high-thread-count x86 hosts; the C++ pool avoids that
    structurally.
-2. **Kernel wait-on-address idle path.** After a short spin window,
+2. **Kernel wait-on-address idle path.** After a spin window of about
+   100 µs, which covers the serial stretches inside one call,
    idle workers park via `__ulock_wait` (macOS) / `futex` (Linux) /
    `WaitOnAddress` (Windows). Replaces both the earlier `yield()`-based
    loop (which caused a `swtch_pri` storm consuming ~1700–1800% CPU
    across idle workers on macOS) and the intermediate `sleep_for(5ms)`
    fallback (whose ~10 ms macOS scheduler-tick rounding regressed small
-   parallel jobs by 60–100×). Wake latency is now µs-class.
+   parallel jobs by 60 to 100×). The spin uses `isb` on arm64: `yield` is
+   a no-op there, so the window lasted 2 µs and every parallel step paid
+   about 20 µs to wake parked workers instead of 1.
 3. **Persistent scratch buffers** on `ExpandBuffers` (envelope stack,
    double-stack, transpose). `expand_labels` gets called with the same
    shape repeatedly across a session, so allocations amortize to zero.
@@ -184,20 +187,23 @@ A few choices that aren't obvious from the code itself:
     5 times the cost of the plain expand on Apple Silicon. The merged
     bridge queue is sorted before the peel-back so the result does not
     depend on which thread finished first.
-13. **The soft adjacency scan skips cell interiors.** In the fused
-    hard-plus-soft `find_pairs` the delta offsets are ordered by
-    Chebyshev distance. When every distance-1 forward neighbor of a
-    pixel carries its own label, the distance-2 offsets are not read:
-    for any far pixel q with a different label, the neighbor m one
-    step toward q has the pixel's label and sits within distance 1 of
-    q, so the pair (m, q) is emitted from m or q, either as a hard pair
-    (face offset) or as a distance-1 soft pair, and m or q is itself
-    not interior. Hard pairs are removed from the soft set at the end,
-    which makes the two routes equivalent. The argument needs the
-    stepping neighbor to carry the pixel's label, which holds for a
-    radius of 2 but not beyond (a chain through a third label), so the
-    driver disables the skip for `soft_radius > 2`. For a cell interior
-    this is 4 reads instead of 12 in 2D and 9 instead of 33 in 3D.
+13. **The adjacency scan reads few neighbors.** The default soft kernel
+    has 12 forward offsets in 2D and 33 in 3D, but almost none need
+    reading. Take a pixel x (label A), its neighbor y at offset o (label
+    B), and z, one step from x toward y along any axis o uses. If z
+    carries A, the pair also shows at the shorter offset from z to y; if z
+    carries B, it shows between x and z. Both are offsets of the same
+    kernel, so by induction on length the pair is found without o, unless
+    every such z is a third label or background. The scan therefore
+    sweeps each axis once for pixels whose unit neighbor differs (a
+    vectorized compare, equal stretches skipped eight pixels at a time),
+    and only those look further. Their longer offsets are grouped by the
+    step along a second axis, and one read rules out a whole group, so a
+    flat boundary costs a handful of reads instead of 33. A soft pair
+    whose shorter route is a hard pair is itself a hard pair, and those
+    are removed from the soft set at the end. The argument holds for any
+    dimension, connectivity, radius, and wrapping, and the native tests
+    check it against exhaustive enumeration.
 14. **The fused scan's tables grow.** How many distinct pairs an image
     holds is not known before the scan: a few per cell when sparse,
     about 7 when cells are packed like tissue in 3D. A size fixed in
@@ -233,34 +239,18 @@ small-to-medium sizes (interactive use, viewer pipelines) and on macOS
 
 ### Where the remaining time goes
 
-Measured on an idle i9-9900K, where repeated runs agree to 0.1 ms, and
-on an M5 Max. Figures below are the M5.
+Milliseconds per stage of `label` with default settings on an M5 Max, for
+4,096 packed cells: 32 pixels wide in 2D, 16 voxels wide in 3D.
 
-| case | total | expand | find_pairs | of which the soft kernel |
-|---|---|---|---|---|
-| 2D 2048² | 6.2 ms | 3.6 | 1.1 | 0.3 |
-| 3D 256³ | 59 ms | 27 | 23.0 | 19.6 |
+| case | threads | total | expand | find_pairs | color | soft search | the rest |
+|---|---|---|---|---|---|---|---|
+| 2D 2048² | 1 | 35.1 | 19.0 | 4.6 | 5.4 | 0.8 | 5.3 |
+| 2D 2048² | 8 | 7.7 | 3.2 | 1.3 | 1.0 | 0.8 | 1.4 |
+| 3D 256³ | 1 | 421.8 | 228.2 | 71.8 | 81.3 | 8.3 | 32.2 |
+| 3D 256³ | 8 | 83.8 | 43.8 | 12.5 | 12.5 | 8.2 | 6.8 |
 
-Two things dominate. Expand runs at 30–37 GB/s effective, near what
-these machines give for a separable sweep over two int32 arrays, so it
-is bandwidth-bound rather than badly written. The soft kernel is the
-other: 85% of `find_pairs` in 3D and a third of total `label` time,
-because the default `soft_conn=2, soft_radius=2` reads 33 offsets per
-voxel against 3 for the hard graph.
-
-A finer version of the interior skip was tried on the soft kernel and
-reverted. Instead of skipping every distance-2 offset only when all
-distance-1 neighbors match, each far offset can be skipped on its own
-whenever the neighbor one step along it matches; the pair it would emit
-is emitted from that neighbor instead. The rule is sound (checked
-against exhaustive enumeration on 120 random images, and by diffing
-full pair sets over 426 image and kernel combinations), but it needs a
-runtime bound inside a loop the compiler currently unrolls with
-constant offsets. Across four implementations it bought up to 12% of
-3D `find_pairs` while costing 20–35% of the much smaller 2D one, so it
-never became a clean win. Anyone resuming it should keep the offset
-counts on both sides of the near/far split compile-time constants so
-both loops stay fully unrolled.
+Expansion takes about half of every row. The search for good soft colors
+runs on one thread, so it matters more as threads are added.
 
 ## Calibration cache & NAS-mounted source
 

@@ -50,6 +50,12 @@ Cross-Origin-Embedder-Policy: require-corp
 Calls block until they finish. A page that colors large images should do it in
 a Worker.
 
+The first calls are slower than the rest, because a browser starts with a quick
+translation of the module and optimizes it while it runs. A 512 x 512 image took
+13 ms on the first call, 5 ms on the second, and 3.2 ms after about fifty (one
+thread, M5 Max). Create one instance and keep it, and color a small image a few
+times at startup if the first frame matters.
+
 ## On the GPU
 
 ```js
