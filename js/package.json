@@ -1,7 +1,6 @@
 {
   "name": "ncolor-wasm",
-  "version": "0.0.0",
-  "private": true,
+  "version": "2.4.0",
   "description": "Color label images with few colors so that neighbors differ, in the browser and in Node. The ncolor engine as WebAssembly, with a WebGPU front end.",
   "license": "BSD-3-Clause",
   "repository": { "type": "git", "url": "https://github.com/kevinjohncutler/ncolor.git", "directory": "js" },
@@ -13,6 +12,6 @@
     "./gpu": { "types": "./gpu.d.ts", "default": "./gpu.mjs" },
     "./standalone": { "types": "./standalone.d.ts", "default": "./dist/ncolor.standalone.mjs" }
   },
-  "files": ["*.mjs", "*.d.ts", "dist"],
+  "files": ["*.mjs", "*.d.ts", "dist", "!dist/example.html"],
   "scripts": { "build": "./build.sh" }
 }

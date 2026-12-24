@@ -5,8 +5,12 @@ engine the Python package uses, compiled to WebAssembly, so the same call gives
 the same bytes. A WebGPU front end colors label images that already live on the
 GPU.
 
+```
+npm install ncolor-wasm
+```
+
 ```js
-import { createNcolor } from './ncolor.mjs';
+import { createNcolor } from 'ncolor-wasm';
 
 const nc = await createNcolor();
 const { colors, n } = nc.label(labels, [height, width]);
@@ -28,16 +32,20 @@ example `softConn` or `expandMode`, with the same defaults.
 `ncolor.d.ts` documents each one. `ncolor.geo` stays in Python, because it finds
 neighboring polygons with Shapely. Given the pairs, `colorGraph` colors them.
 
+In a checkout of the repository, import `./ncolor.mjs` and `./gpu.mjs` instead,
+after building.
+
 ## Building
 
-`js/build.sh` needs [Emscripten](https://emscripten.org) and writes to `js/dist`:
+The npm package comes built. In the repository, `js/build.sh` needs
+[Emscripten](https://emscripten.org) and writes to `js/dist`:
 
 | file | use |
 |---|---|
 | `core.mjs`, `core.wasm` | one thread, works in every page |
 | `core-threads.mjs`, `core-threads.wasm` | several threads |
-| `ncolor.standalone.mjs` | one thread, WebGPU path included, in a single file to paste into a page |
-| `example.html` | a running simulation with that file inside; open it from disk |
+| `ncolor.standalone.mjs` | one thread, WebGPU path included, in a single file to paste into a page; `ncolor-wasm/standalone` on npm |
+| `example.html` | a running simulation with that file inside; open it from disk (not on npm) |
 
 `createNcolor()` picks between the first two. Browsers allow threads only on
 pages served with these headers, and it falls back to one thread without them:
@@ -59,7 +67,7 @@ times at startup if the first frame matters.
 ## On the GPU
 
 ```js
-import { createGpuLabeler } from './gpu.mjs';
+import { createGpuLabeler } from 'ncolor-wasm/gpu';
 
 const gpu = createGpuLabeler(nc, device, [height, width]);
 const { colors, colorsByLabel } = await gpu.label(labelBuffer, { n: 6, previous });

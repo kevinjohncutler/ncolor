@@ -5,13 +5,13 @@ All notable changes to ncolor are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [semantic versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.4.0] - 2026-12-24
 
 ### Added
 
 - WebAssembly build of every tool, for browsers and Node, with one thread
   or several, and as a single file. The same call gives the same bytes as
-  in Python. See `js/README.md`.
+  in Python. It is on npm as `ncolor-wasm`. See `js/README.md`.
 - WebGPU path for 2D label images that already live on the GPU, with the
   same result as `label`.
 - C interface, `cpp/ncolor_c.h`, and C++ classes in `cpp/engine.hpp`.
