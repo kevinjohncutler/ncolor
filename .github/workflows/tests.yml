@@ -10,37 +10,7 @@ on:
 jobs:
   webassembly:
     name: WebAssembly
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.14"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-      - name: Install Emscripten
-        run: |
-          git clone --depth 1 https://github.com/emscripten-core/emsdk ~/emsdk
-          ~/emsdk/emsdk install 7.0.5
-          ~/emsdk/emsdk activate 7.0.5
-      - name: Build
-        run: |
-          source ~/emsdk/emsdk_env.sh
-          js/build.sh
-      - name: Compare with Python
-        env:
-          NCOLOR_NO_CALIBRATE: "1"
-          NCOLOR_MARCH_NATIVE: "0"
-        run: |
-          python -m pip install pytest pytest-timeout -e .
-          pytest -q -rs --timeout=300 tests/test_interfaces.py
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ncolor-wasm
-          path: js/dist
-          if-no-files-found: error
+    uses: ./.github/workflows/webassembly.yml
 
   test:
     name: Test ${{ matrix.os }} Py ${{ matrix.python-version }}
