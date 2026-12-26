@@ -99,11 +99,11 @@ does. `cpp/example_standalone.cpp` runs the pipeline from plain C++; see
 | `format_labels.hpp` | Compact non-sequential labels to `1..N`; range-checked parallel casts from bool, any integer width and float |
 | `color.hpp` | BFS coloring + Welsh-Powell + repair |
 | `picker.hpp` | The coloring picker that `label` and `color_graph` run. Greedy passes with the number of colors asked for settle most images. Otherwise it starts from a valid greedy coloring and looks for one color less at a time, with many short independent searches on what is left after setting aside the vertices that can always be colored last. The lowest-numbered success wins and searches are limited by counted work, so the coloring depends on neither the thread schedule nor the clock |
-| `tabucol.hpp`, `bb_dsatur.hpp` | The two searches: TabuCol, and an iterative exact branch-and-bound DSATUR with a random tie-breaking order per attempt |
+| `evict.hpp` | The search itself: color the most constrained vertex next and, when every color is taken, evict the neighbors that cost least |
 | `clique_lb.hpp`, `work_budget.hpp` | Clique lower bound on the number of colors; the work limit every search charges to |
 | `kempe_sa.hpp` | Separately exposed Kempe-chain simulated annealing refinement |
 | `soft_color.hpp` | Soft-edge local search (ILS + triangle weights) |
-| `recolor.hpp` | Keeps an earlier coloring on a changed graph: repair, then the smallest Kempe swaps, then a short TabuCol run |
+| `recolor.hpp` | Keeps an earlier coloring on a changed graph: repair, then the smallest Kempe swaps, then a short `evict.hpp` search |
 | `engine.hpp` | `Solver` and `ExpandEngine`, the option structs, and input checks |
 | `ncolor_c.h`, `ncolor_c.cpp` | C interface, also the WebAssembly entry points |
 | `delete_spurs.hpp`, `delete_spurs_labels.hpp`, `fast_despur.hpp` | Skeleton spur / 1-voxel-thick bridge removal |
@@ -151,9 +151,14 @@ A few choices that aren't obvious from the code itself:
    pairs in a single cache-warm pixel walk, dropping the auto-soft
    build cost from a second full scan to ~the difference between the
    soft and hard offset counts.
-8. **`bb_dsatur` is iterative.** Recursive backtracking blew the
-   512 KB macOS worker-thread stack at `N ≥ 3000`; the heap-allocated
-   state stack is safe for graphs of any size.
+8. **One search with rising costs.** A tabu search, an exact search, and a
+   DSATUR pass used to share the hard graphs. Evicting the neighbors that
+   cost least from a DSATUR coloring does the work of all three. A search
+   that fails does so because it keeps evicting the same few vertices, so
+   each eviction raises that vertex's cost by a sixteenth. On graphs that
+   need an extra color otherwise, this raised the share of 8 ms searches
+   that succeed from about 72% to 97%, and 16 equal searches now do what
+   took a schedule of short and long restarts.
 9. **Range-checked casts.** Every entry point works on int32 labels.
    Inputs that can hold larger values (int64, uint32, uint64, float)
    are checked while they are cast, one compare per element folded

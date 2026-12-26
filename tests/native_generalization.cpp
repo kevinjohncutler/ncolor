@@ -451,8 +451,7 @@ static void check_work_budget() {
     std::vector<uint8_t> colors(3, 1);
     // A spent budget stops infeasible searches before their iteration limit.
     WorkBudget none{0};
-    assert(!tabucol(ip, ix, 3, 2, 100000, colors, 1, &none));
-    assert(!bb_dsatur(ip, ix, 3, 2, colors, 100000, nullptr, &none));
+    assert(!evict_search(ip, ix, 3, 2, colors, 1, none));
     assert(clique_lower_bound(3, ip, ix, 0, &none) == 1);
     assert(none.left == 0);
     // One that runs out midway stops at the same step every time.
@@ -465,17 +464,42 @@ static void check_work_budget() {
     for (int64_t& l : left) {
         WorkBudget some{200000};
         colors.assign(12, 1);
-        assert(!tabucol(all_ip.data(), all_ix.data(), 12, 4, 1 << 30, colors, 1, &some));
+        assert(!evict_search(all_ip.data(), all_ix.data(), 12, 4, colors, 1, some));
         assert(some.spent());
         l = some.left;
     }
     assert(left[0] == left[1]);
 }
 
-static void check_restarted_search() {
-    const int64_t terms[] = {1, 1, 2, 1, 1, 2, 4, 1, 1, 2, 1, 1, 2, 4, 8, 1};
-    for (int64_t i = 0; i < 16; ++i) assert(luby(i + 1) == terms[i]);
+static void check_evict_search() {
+    // Queue: highest level first, then lowest rank, across word boundaries.
+    WaitingVertices waiting(10000, 3);
+    assert(waiting.top() == -1);
+    for (int32_t r : {9999, 4096, 70, 63}) waiting.add(2, r);
+    waiting.add(1, 0);
+    std::vector<int32_t> seen;
+    waiting.first(2, 3, [&](int32_t r) { seen.push_back(r); });
+    assert(waiting.top() == 2 && (seen == std::vector<int32_t>{63, 70, 4096}));
+    for (int32_t r : {63, 70, 4096, 9999}) waiting.remove(2, r);
+    assert(waiting.top() == 1);
 
+    // Random graphs that have a k-coloring, from nothing and from a bad start.
+    std::mt19937 rng(3);
+    for (int k : {2, 3, 4, 7, 40}) for (int n : {1, 50, 400}) for (bool bad : {false, true}) {
+        std::vector<int32_t> src, dst, ip, ix;
+        for (int32_t a = 0; a < n; ++a) for (int32_t b = a + 1; b < n; ++b)
+            if (a % k != b % k && rng() % 100 < 4) { src.push_back(a); dst.push_back(b); }
+        build_csr_from_pairs(src.data(), dst.data(), n, static_cast<int32_t>(src.size()), ip, ix);
+        std::vector<uint8_t> colors(static_cast<size_t>(n), bad ? 1 : 0);
+        WorkBudget budget{100 * WORK_PER_MS};
+        const bool found = evict_search(ip.data(), ix.data(), n, k, colors, 5, budget);
+        assert(found || k <= 4);  // the small ones can be hard on purpose
+        assert(!has_conflict_csr(ip.data(), ix.data(), n, colors.data()));
+        for (uint8_t c : colors) assert(c <= k && (c || !found));
+    }
+}
+
+static void check_search_coloring() {
     // The lowest success wins on any number of threads.
     ForkJoinPool pool(4);
     for (bool parallel : {false, true}) {
@@ -488,14 +512,16 @@ static void check_restarted_search() {
     const int32_t src[] = {0, 0, 0, 1, 1, 2, 3, 4}, dst[] = {1, 2, 3, 2, 3, 3, 4, 5};
     std::vector<int32_t> ip, ix;
     build_csr_from_pairs(src, dst, 6, 8, ip, ix);
-    const ColoringCore core(ip.data(), ix.data(), 6, 3);
-    assert(core.N == 4 && core.indices.size() == 12 && core.set_aside == std::vector<int32_t>({4, 5}));
+    const SmallestLast last(ip.data(), ix.data(), 6);
+    assert(last.can_wait(1) == 0 && last.can_wait(3) == 2 && last.can_wait(4) == 6);
+    assert(last.order[0] == 5 && last.order[1] == 4);
+    assert((last.core == std::vector<int32_t>{1, 1, 3, 3, 3, 3}));
     std::vector<uint8_t> colors{1, 2, 3, 4, 1, 2};
     const std::vector<uint8_t> before = colors;
-    assert(!search_coloring(ip.data(), ix.data(), 6, 3, 10, WORK_PER_MS, pool, false, colors));
+    assert(!search_coloring(ip.data(), ix.data(), 6, 3, last, WORK_PER_MS, pool, false, colors));
     assert(colors == before);
     colors.assign(6, 1);
-    assert(search_coloring(ip.data(), ix.data(), 6, 4, 10, WORK_PER_MS, pool, false, colors));
+    assert(search_coloring(ip.data(), ix.data(), 6, 4, last, WORK_PER_MS, pool, false, colors));
     assert(!has_conflict_csr(ip.data(), ix.data(), 6, colors.data()));
 }
 
@@ -937,7 +963,8 @@ int main() {
     check_parallel_components();
     check_dispatch_ranges();
     check_pool_exception_recovery();
-    check_restarted_search();
+    check_evict_search();
+    check_search_coloring();
     check_work_budget();
     check_fast_spurs();
     check_thin_spur_allocations();

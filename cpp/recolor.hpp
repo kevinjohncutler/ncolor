@@ -16,7 +16,7 @@
 #include <vector>
 
 #include "color.hpp"
-#include "tabucol.hpp"
+#include "evict.hpp"
 #include "work_budget.hpp"
 
 namespace ncolor_cpp {
@@ -82,11 +82,9 @@ inline bool keep_coloring(const int32_t* indptr, const int32_t* indices, int32_t
     }
     if (!has_conflict_csr(indptr, indices, N, colors.data())) return true;
 
-    // 4. Local search from here, with an iteration limit. The budget is only a
-    // safety net for graphs far larger than the limit was chosen for.
-    WorkBudget budget{15 * WORK_PER_MS};
-    return tabucol(indptr, indices, N, k, static_cast<int>(std::min<int64_t>(
-        std::max<int64_t>(2000, 30 * static_cast<int64_t>(N)), INT32_MAX)), colors, /*seed=*/1, &budget);
+    // 4. Search on from here.
+    WorkBudget budget{15 * WORK_PER_MS + evict_setup_work(N, k, indptr[N])};
+    return evict_search(indptr, indices, N, k, colors, /*seed=*/0, budget);
 }
 
 }  // namespace ncolor_cpp

@@ -156,7 +156,7 @@ def test_same_coloring_when_the_process_barely_runs(tmp_path):
 def test_earlier_graphs_leave_no_trace(seed):
     """An engine that colored something else gives what a new one gives.
 
-    The exact search used to leave an old coloring in its slot when it
+    A search used to leave an old coloring in its slot when it
     failed. If that coloring happened to fit the next graph, as it can for
     two nearly equal ones, it was returned.
     """
@@ -166,5 +166,5 @@ def test_earlier_graphs_leave_no_trace(seed):
     graph = _hard_graph(seed)
     engine = ncolor.Engine(n_threads=2)
     color(engine, graph)
-    color(engine, _hard_graph(1))  # the exact search wins here, which swaps the first coloring into its slot
+    color(engine, _hard_graph(1))
     assert np.array_equal(color(engine, graph[:-3]), color(ncolor.Engine(n_threads=2), graph[:-3]))

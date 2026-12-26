@@ -21,15 +21,14 @@ and versions follow [semantic versioning](https://semver.org/).
 
 - The search for a coloring is simpler and usually finds fewer colors. It
   starts from a valid greedy coloring and removes one color at a time with
-  many short, independent searches, instead of a series of different ones
-  that each added a color when they failed. Dense 3D images typically take 8
-  colors instead of 9, and large 2D images of tightly packed cells reach 4
-  more often. Images that a greedy pass can color keep the colors they had;
-  others may get different ones.
+  a few independent searches of one kind, instead of a series of different
+  ones that each added a color when they failed. Dense 3D images typically
+  take 7 or 8 colors instead of 9, and large 2D images of tightly packed
+  cells reach 4 more often. Many images get different colors than before.
 - `max_depth` is now either 1, which allows no more colors than `n` or a
   clique needs, or anything larger, which allows as many as necessary.
-- In C++, `pick_coloring` lost the arguments it no longer uses, and `hea.hpp`
-  is gone.
+- In C++, `pick_coloring` lost the arguments it no longer uses, and `hea.hpp`,
+  `tabucol.hpp`, and `bb_dsatur.hpp` gave way to `evict.hpp`.
 
 ### Fixed
 
