@@ -17,7 +17,7 @@
 
 #include "color.hpp"
 #include "tabucol.hpp"
-#include "timing.hpp"
+#include "work_budget.hpp"
 
 namespace ncolor_cpp {
 
@@ -82,11 +82,11 @@ inline bool keep_coloring(const int32_t* indptr, const int32_t* indices, int32_t
     }
     if (!has_conflict_csr(indptr, indices, N, colors.data())) return true;
 
-    // 4. Local search from here, with an iteration limit. The clock is only a
+    // 4. Local search from here, with an iteration limit. The budget is only a
     // safety net for graphs far larger than the limit was chosen for.
-    const int64_t deadline = steady_time_ns() + 15'000'000;
+    WorkBudget budget{15 * WORK_PER_MS};
     return tabucol(indptr, indices, N, k, static_cast<int>(std::min<int64_t>(
-        std::max<int64_t>(2000, 30 * static_cast<int64_t>(N)), INT32_MAX)), colors, /*seed=*/1, deadline);
+        std::max<int64_t>(2000, 30 * static_cast<int64_t>(N)), INT32_MAX)), colors, /*seed=*/1, &budget);
 }
 
 }  // namespace ncolor_cpp

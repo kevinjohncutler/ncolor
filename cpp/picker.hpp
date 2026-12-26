@@ -22,6 +22,7 @@
 #define NCOLOR_PICKER_HPP
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -33,12 +34,13 @@
 #include "bb_dsatur.hpp"
 #include "clique_lb.hpp"
 #include "color.hpp"
+#include "descend.hpp"
 #include "dispatch.hpp"
 #include "hea.hpp"
 #include "tabucol.hpp"
 #include "threadpool.h"
 
-#include "timing.hpp"
+#include "work_budget.hpp"
 
 namespace ncolor_cpp {
 
@@ -144,6 +146,15 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors,
 
     int cur_n = n_colors;
     bool ok = false;
+    // For growing the palette one color at a time, over all attempts. Past
+    // it, or on the last growth allowed, color_descending() takes over. It
+    // scales with the vertices, not the edges, so that a big image with
+    // ordinary contacts climbs as far as a small one.
+    WorkBudget climb{100 * WORK_PER_MS + int64_t{100'000} * N};
+    // Greedy attempts normally end long before this. It cuts them short on
+    // graphs with many neighbors per vertex, where each visit is slow.
+    const int64_t greedy_work = 12 * WORK_PER_MS + 64 * max_iter;
+    std::array<int64_t, attempts_per_n> attempt_work{};
     static const bool dbg_solve = std::getenv("NCOLOR_SOLVE_DEBUG") != nullptr;
     // ω(G) lower bound: χ(G) ≥ ω(G), so every count below the clique
     // number is doomed, and each doomed count costs a full race (plus
@@ -153,17 +164,17 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors,
     // neighborhood at a time (see clique_lb.hpp) and looks only for
     // cliques larger than cur_n, so it is exact where that matters,
     // nearly free on graphs that have none, and has no size limit. The
-    // deadline only guards against pathological graphs; any clique
-    // found by then is still a valid bound. Skipped for the weighted
+    // budget only guards against pathological graphs; any clique
+    // found within it is still a valid bound. Skipped for the weighted
     // path (the perceptual objective is orthogonal to clique
     // structure).
     const bool wobj_active_for_clique = weight_obj != 0 && edge_weights != nullptr;
     if (!wobj_active_for_clique && N >= 5) {
         const auto clb_t0 = std::chrono::steady_clock::now();
-        constexpr int64_t CLB_BUDGET_NS = 5LL * 1000LL * 1000LL;
+        WorkBudget budget{5 * WORK_PER_MS};
         const int omega = ncolor_cpp::clique_lower_bound(
             N, indptr_.data(), indices_.data(),
-            /*target=*/0, steady_time_ns(clb_t0) + CLB_BUDGET_NS,
+            /*target=*/0, &budget,
             /*floor=*/cur_n);
         if (dbg_solve) {
             const double clb_ms = std::chrono::duration<double, std::milli>(
@@ -271,7 +282,7 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors,
             // Each worker runs one independently seeded coloring attempt.
             auto run_one_attempt = [&, local_cur_n, local_depth, ip, ix](
                     int idx, const std::atomic<bool>* cancel,
-                    int64_t race_deadline_ns) -> int {
+                    WorkBudget budget) -> int {
                 auto& cv = per_attempt_colors_[idx];
                 const int attempt_offset = local_depth + idx;
                 // Special slot: branch-and-bound exact coloring
@@ -296,11 +307,14 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors,
                                      && (idx == attempts_per_n - 1)
                                      && local_cur_n == n_colors;
                 if (bb_slot) {
+                    // A failed search leaves cv alone, and what an earlier
+                    // graph left there must not reach the restart below.
+                    cv.clear();
                     const int64_t node_budget = std::max<int64_t>(
                         20000, (int64_t)N * 30);
                     const bool bb_ok = ncolor_cpp::bb_dsatur(
                         ip, ix, N, local_cur_n, cv, node_budget,
-                        cancel, race_deadline_ns);
+                        cancel, &budget);
                     // The exact search is a dear win like tabucol.
                     per_attempt_ok_[idx] = bb_ok ? OK_TABU : OK_NONE;
                     return bb_ok ? OK_TABU : OK_NONE;
@@ -321,10 +335,12 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors,
                 const double* w_ptr = weighted_attempt ? edge_weights : nullptr;
                 const double* de_ptr = weighted_attempt ? attempt_palette : nullptr;
                 const int w_obj_local = weighted_attempt ? weight_obj : 0;
+                WorkBudget greedy{greedy_work};
                 const bool finished = ncolor_cpp::color_graph_csr_legacy(
                     ip, ix, N, local_cur_n, rand_period,
                     attempt_offset, max_iter, cv, wp,
-                    w_ptr, de_ptr, w_obj_local);
+                    w_ptr, de_ptr, w_obj_local, &greedy);
+                attempt_work[idx] = greedy_work - greedy.left;
                 const bool conflict = !finished ||
                     ncolor_cpp::has_conflict_csr(ip, ix, N, cv.data());
                 bool a_ok = !conflict || ncolor_cpp::repair_coloring(
@@ -366,7 +382,7 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors,
                     if (ncolor_cpp::tabucol(
                             ip, ix, N, local_cur_n,
                             per_attempt_tabu_iters, cv, tabu_seed,
-                            race_deadline_ns, cancel)) {
+                            &budget, cancel)) {
                         a_ok = true;
                     }
                 }
@@ -389,28 +405,15 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors,
                 std::vector<double> slot_ms(dbg_slots ? attempts_per_n : 0, -1.0);
                 std::vector<int> slot_done(dbg_slots ? attempts_per_n : 0, 0);
                 const auto race_t0 = std::chrono::steady_clock::now();
-                // Race wall-clock deadline shared across all slots:
-                // bounds time wasted on infeasible-at-cur_n graphs.
-                // Without this, the 16 per-attempt tabucols all run
-                // their full iter budget (up to several seconds on
-                // N≥few-thousand) trying to escape a non-k-colorable
-                // graph. 50 ms is plenty for any feasible case at
-                // our scale — successes typically converge in <5 ms.
-                // For large N (> 1500) on graphs that are
-                // genuinely (k+1)-chromatic (Mycielski-like, e.g.
-                // mm r=2 after despur), no race slot will find a
-                // k-coloring. Cap race wall budget more tightly
-                // to bound the wasted time on the failure path.
-                // Successes on real cell-adjacency graphs converge
-                // in <5ms anyway; the 50ms slack was tuned for
-                // adversarial despur-perturbation cases on small N
-                // that benefit from longer per-slot tabucol.
-                const int64_t race_budget_ns = (N > 1500)
-                    ? (15LL * 1000LL * 1000LL)
-                    : (50LL * 1000LL * 1000LL);
-                const int64_t race_deadline_ns =
-                    steady_time_ns(race_t0)
-                    + race_budget_ns;
+                // Each slot gets its own budget, so that what one may do
+                // does not depend on the others or on the thread count.
+                // It bounds the work wasted on graphs that do not fit in
+                // cur_n colors, where every slot runs to its limit;
+                // successes come far earlier. Large graphs get less: the
+                // ones that fail here mostly need another color (e.g.
+                // Mycielski-like, mm r=2 after despur), and no slot can
+                // find a coloring that does not exist.
+                const WorkBudget slot_budget{(N > 1500 ? 4 : 12) * WORK_PER_MS};
                 pool_->parallel([&]() {
                     int idx;
                     while ((idx = next.fetch_add(1, std::memory_order_relaxed)) < attempts_per_n) {
@@ -423,8 +426,7 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors,
                         const auto t0 = dbg_slots ? std::chrono::steady_clock::now()
                             : std::chrono::steady_clock::time_point{};
                         const int kind = run_one_attempt(
-                            idx, &slot_cancel[idx],
-                            race_deadline_ns);
+                            idx, &slot_cancel[idx], slot_budget);
                         if (dbg_slots) {
                             const auto t1 = std::chrono::steady_clock::now();
                             slot_ms[idx] = std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -482,10 +484,12 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors,
                 const double* w_ptr = weighted_attempt ? edge_weights : nullptr;
                 const double* de_ptr = weighted_attempt ? attempt_palette : nullptr;
                 const int w_obj_local = weighted_attempt ? weight_obj : 0;
+                WorkBudget greedy{greedy_work};
                 const bool finished = ncolor_cpp::color_graph_csr_legacy(
                     indptr_.data(), indices_.data(), N,
                     cur_n, rand_period, depth + attempt, max_iter,
-                    colors_, wp, w_ptr, de_ptr, w_obj_local);
+                    colors_, wp, w_ptr, de_ptr, w_obj_local, &greedy);
+                attempt_work[attempt] = greedy_work - greedy.left;
                 const bool conflict = !finished || ncolor_cpp::has_conflict_csr(
                     indptr_.data(), indices_.data(), N, colors_.data());
                 bool a_ok = !conflict || ncolor_cpp::repair_coloring(
@@ -544,14 +548,13 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors,
                 // restarts use a fresh uniform-random coloring so
                 // they sample different basins.
                 //
-                // Total time is capped by a shared wall-clock budget
-                // (default 200 ms) so dense graphs that don't
-                // 4-color quickly fall through to cur_n bump
-                // instead of burning seconds. Each restart still has
+                // The total is capped by a shared work budget so dense
+                // graphs that don't 4-color quickly fall through to
+                // cur_n bump instead of burning seconds. Each restart still has
                 // its own iter cap as a secondary bound.
                 const int per_seed_iters = std::min(
                     50000, std::max(2000, N * 30));
-                // 50 ms wall budget. Tabucol with restart from the
+                // Tabucol with restart from the
                 // race's best partial coloring rescues feasible-
                 // but-hard graphs that the race + bb_dsatur + HEA
                 // chain can otherwise miss. Two real cases this
@@ -568,24 +571,20 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors,
                 //       removals at corner junctions perturb the
                 //       graph just enough to break the race.
                 // Without this budget both cases bump cur_n to 5
-                // even though χ ≤ 4. 50 ms is enough for tabucol
+                // even though χ ≤ 4. 50 ms of work is enough for tabucol
                 // to climb out of the local minimum on both.
                 // Skipped when the race already found a valid
                 // coloring (the !ok guard above).
-                // Tighter budget for large N — see race_budget_ns
+                // Tighter budget for large N, see slot_budget
                 // rationale above. Tabucol can't escape Mycielski-
                 // like local minima within ANY reasonable budget,
                 // so a shorter cap just bounds the inevitable wait.
-                const int64_t budget_ns = (N > 1500)
-                    ? (15LL * 1000LL * 1000LL)
-                    : (50LL * 1000LL * 1000LL);
-                const int64_t deadline_ns =
-                    steady_time_ns() + budget_ns;
+                WorkBudget budget{(N > 1500 ? 15 : 50) * WORK_PER_MS};
                 std::vector<uint8_t> saved = colors_;
                 uint64_t base_seed =
                     (uint64_t)(depth + 1) * 0x9e3779b97f4a7c15ULL;
                 for (int s = 0; s < 24 && !ok; ++s) {
-                    if (steady_time_ns() > deadline_ns) break;
+                    if (budget.spent()) break;
                     uint64_t rs = base_seed + (uint64_t)s * 0xdeadbeefcafebabeULL;
                     auto next32 = [&]() -> uint32_t {
                         rs = rs * 6364136223846793005ULL + 1442695040888963407ULL;
@@ -601,7 +600,7 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors,
                     if (ncolor_cpp::tabucol(
                             indptr_.data(), indices_.data(), N,
                             cur_n, per_seed_iters, colors_, rs,
-                            deadline_ns)) {
+                            &budget)) {
                         ok = true;
                     }
                 }
@@ -612,16 +611,16 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors,
                     std::chrono::steady_clock::now() - tabu_restart_t0).count();
                 std::fprintf(stderr, "  [tabu-restart] %.1fms ok=%d\n", tabu_ms, (int)ok);
             }
-            // bb_dsatur + HEA fallback chain. Wall-clock deadlines
+            // bb_dsatur + HEA fallback chain. Work budgets
             // bound both: bb_dsatur's per-node cost is O(N) (pick_
             // next is a linear scan), so a fixed node budget
-            // translates to multi-second wall time on graphs with
+            // translates to multi-second searches on graphs with
             // N in the thousands. A graph that is genuinely NOT
             // k-colorable would otherwise burn the entire
             // bb_dsatur node budget AND HEA's generation budget
             // proving infeasibility before cur_n bumps to k+1.
-            // The 50 ms-each deadlines cap the wasted time per
-            // cur_n bump at ~100 ms; the feasible-but-hard cases
+            // The budgets cap the waste per cur_n bump at about
+            // 150 ms; the feasible-but-hard cases
             // (e.g. the 2 adversarial shuffles in our stress test
             // where HEA solves in 25-37 ms) still finish well
             // within budget. Fires only when every cheaper path
@@ -636,27 +635,21 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors,
             // path cost (~200ms on mm 2k² r=2). Trim them for
             // large N to bound the wasted time. Small N keeps the
             // generous budget because (a) it amortizes to little
-            // wall time anyway, (b) HEA has a real win-rate there
+            // time anyway, (b) HEA has a real win-rate there
             // on the despur-perturbation cases the original budget
             // was tuned for.
-            const int64_t bb_budget_ns = (N > 1500)
-                ? (10LL * 1000LL * 1000LL)   // 10 ms for large N
-                : (50LL * 1000LL * 1000LL);  // 50 ms otherwise
-            const int64_t hea_budget_ns = (N > 1500)
-                ? (20LL * 1000LL * 1000LL)   // 20 ms for large N
-                : (100LL * 1000LL * 1000LL); // 100 ms otherwise
+            WorkBudget bb_budget{(N > 1500 ? 10 : 50) * WORK_PER_MS};
+            WorkBudget hea_budget{(N > 1500 ? 20 : 100) * WORK_PER_MS};
             if (!ok) {
                 const int64_t node_budget = std::max<int64_t>(
                     200000, (int64_t)N * 100);
                 std::vector<uint8_t> bb_colors;
                 static const bool dbg_bb = std::getenv("NCOLOR_BB_DEBUG") != nullptr;
                 const auto bb_t0 = std::chrono::steady_clock::now();
-                const int64_t bb_deadline_ns =
-                    steady_time_ns(bb_t0) + bb_budget_ns;
                 const bool bb_ok = ncolor_cpp::bb_dsatur(
                         indptr_.data(), indices_.data(),
                         N, cur_n, bb_colors, node_budget,
-                        /*cancel=*/nullptr, bb_deadline_ns);
+                        /*cancel=*/nullptr, &bb_budget);
                 if (dbg_bb) {
                     const auto bb_t1 = std::chrono::steady_clock::now();
                     const double bb_ms = std::chrono::duration<double, std::milli>(
@@ -677,8 +670,6 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors,
                     ^ ((uint64_t)(depth + 1) * 0xc6a4a7935bd1e995ULL);
                 static const bool dbg_hea = std::getenv("NCOLOR_BB_DEBUG") != nullptr;
                 const auto hea_t0 = std::chrono::steady_clock::now();
-                const int64_t hea_deadline_ns =
-                    steady_time_ns(hea_t0) + hea_budget_ns;
                 const bool hea_ok = ncolor_cpp::hea(
                         indptr_.data(), indices_.data(),
                         N, cur_n, hea_colors,
@@ -686,7 +677,7 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors,
                         /*pop_size=*/8,
                         /*init_tabu_iters=*/500,
                         /*gen_tabu_iters=*/2000,
-                        hea_seed, hea_deadline_ns);
+                        hea_seed, &hea_budget);
                 if (dbg_hea) {
                     const auto hea_t1 = std::chrono::steady_clock::now();
                     const double hea_ms = std::chrono::duration<double, std::milli>(
@@ -709,7 +700,15 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors,
                 depth, cur_n, (int)ok, depth_ms);
         }
         if (!ok) {
-            if (cur_n == 255) break;
+            // No attempt is canceled when all of them fail, so the sum does
+            // not depend on timing. The first try is not part of the climb.
+            if (depth > 0) for (int64_t work : attempt_work) climb.charge(work);
+            const bool last_growth = depth + 2 == max_depth;
+            if (climb.spent() || last_growth || cur_n == 255) {
+                const WorkBudget budget{(N > 1500 ? 50 : 100) * WORK_PER_MS};
+                cur_n = color_descending(indptr_.data(), indices_.data(), N, cur_n, budget, colors_, ok);
+                break;
+            }
             ++cur_n;
             // ndim-aware floor on the FIRST failure only. Planar
             // (ndim=2) inputs hit ≤ 4 colors by the 4-color theorem,
@@ -739,7 +738,7 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors,
     // recovering it from a fresh coloring would require Kempe-chain
     // recoloring or a stronger heuristic. We don't attempt that
     // here — leaving cur_n at the picker's discovered value rather
-    // than burning more wall-clock time on a recovery that's not
+    // than burning more time on a recovery that's not
     // reliable for graphs where tabucol got stuck in the first
     // place. Documented limitation; the picker's race +
     // tabu-restart already runs ~100ms of effort at cur_n=n_colors.

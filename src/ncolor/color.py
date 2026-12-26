@@ -47,8 +47,8 @@ def label(lab, n=4, conn=1, max_depth=30, expand=True,
 
     ``n`` is the starting color target, from 1 through 255. The picker
     may increase it when the graph needs more colors. ``max_depth`` must
-    be positive and limits these attempts. Search stops at 255 colors,
-    the output dtype's limit. Check ``return_conflicts=True`` or use
+    be positive and limits these attempts; the last one takes as many
+    colors as needed, up to 255, the output dtype's limit. Check ``return_conflicts=True`` or use
     ``check_conflicts=True`` to detect exhausted searches.
 
     ``conn`` is the connectivity for the *hard* adjacency graph:
@@ -334,9 +334,11 @@ def color_graph(edges, n_vertices=None, n=4, soft_edges=None, max_depth=30,
         hard coloring. A local-search post-pass minimizes how many of
         them end up sharing a color.
     max_depth : int
-        Positive cap on those escalation steps. The palette is also capped
-        at 255 colors. A graph that exhausts either limit
-        comes back with conflicts. Surface that with
+        Positive cap on those escalation steps. The last one, or an earlier
+        one if single steps get slow, takes as many colors as a valid
+        coloring needs. The palette is capped at 255 colors. A graph that
+        needs more, or any graph too hard for ``max_depth=1``, comes back
+        with conflicts. Surface that with
         ``check_conflicts=True`` (raises) or ``return_conflicts=True``.
 
     Returns

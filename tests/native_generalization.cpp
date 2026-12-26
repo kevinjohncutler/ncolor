@@ -227,7 +227,8 @@ static void check_clique_bounds() {
         const int bounded = clique_lower_bound(n, indptr.data(), indices.data(), 3);
         assert(bounded <= exact && bounded >= std::min(3, exact));
         // An already expired budget must stop even a shallow search.
-        assert(clique_lower_bound(n, indptr.data(), indices.data(), 0, 1) == 1);
+        WorkBudget tiny{0};
+        assert(clique_lower_bound(n, indptr.data(), indices.data(), 0, &tiny) == 1);
     }
     // Cross a 64-bit adjacency word boundary with known clique numbers.
     for (int family = 0; family < 3; ++family) {
@@ -275,7 +276,7 @@ static void check_clique_bounds() {
         // Above the floor the answer stays exact; at or below it, any
         // result must still be a real clique size.
         for (int floor = 0; floor <= count; ++floor) {
-            const int floored = clique_lower_bound(count, indptr.data(), indices.data(), 0, 0, floor);
+            const int floored = clique_lower_bound(count, indptr.data(), indices.data(), 0, nullptr, floor);
             assert(floored <= exact);
             if (exact > floor) assert(floored == exact);
         }
@@ -299,9 +300,10 @@ static void check_clique_bounds() {
         }
         assert(clique_lower_bound(count, indptr.data(), indices.data()) == 7);
         assert(clique_lower_bound(count, indptr.data(), indices.data(), 5) >= 5);
-        assert(clique_lower_bound(count, indptr.data(), indices.data(), 0, 1) == 1);
-        assert(clique_lower_bound(count, indptr.data(), indices.data(), 0, 0, 4) == 7);
-        assert(clique_lower_bound(count, indptr.data(), indices.data(), 0, 0, 7) <= 7);
+        WorkBudget tiny{0};
+        assert(clique_lower_bound(count, indptr.data(), indices.data(), 0, &tiny) == 1);
+        assert(clique_lower_bound(count, indptr.data(), indices.data(), 0, nullptr, 4) == 7);
+        assert(clique_lower_bound(count, indptr.data(), indices.data(), 0, nullptr, 7) <= 7);
     }
 }
 
@@ -445,15 +447,30 @@ static void check_soft_endpoint_bounds() {
     assert((indices == std::vector<int32_t>{1, 0}));
 }
 
-static void check_deadline_units() {
-    using clock = std::chrono::steady_clock;
-    const auto at = clock::time_point(std::chrono::seconds(7));
-    assert(steady_time_ns(at) == 7000000000LL);
+static void check_work_budget() {
     const int32_t ip[] = {0, 2, 4, 6}, ix[] = {1, 2, 0, 2, 0, 1};
     std::vector<uint8_t> colors(3, 1);
-    // A past deadline stops infeasible searches before their work budget.
-    assert(!tabucol(ip, ix, 3, 2, 100000, colors, 1, 1));
-    assert(!bb_dsatur(ip, ix, 3, 2, colors, 100000, nullptr, 1));
+    // A spent budget stops infeasible searches before their iteration limit.
+    WorkBudget none{0};
+    assert(!tabucol(ip, ix, 3, 2, 100000, colors, 1, &none));
+    assert(!bb_dsatur(ip, ix, 3, 2, colors, 100000, nullptr, &none));
+    assert(clique_lower_bound(3, ip, ix, 0, &none) == 1);
+    assert(none.left == 0);
+    // One that runs out midway stops at the same step every time.
+    std::vector<int32_t> all_ip{0}, all_ix;   // 12 vertices, every pair joined
+    for (int32_t u = 0; u < 12; ++u) {
+        for (int32_t v = 0; v < 12; ++v) if (v != u) all_ix.push_back(v);
+        all_ip.push_back(static_cast<int32_t>(all_ix.size()));
+    }
+    int64_t left[2];
+    for (int64_t& l : left) {
+        WorkBudget some{200000};
+        colors.assign(12, 1);
+        assert(!tabucol(all_ip.data(), all_ix.data(), 12, 4, 1 << 30, colors, 1, &some));
+        assert(some.spent());
+        l = some.left;
+    }
+    assert(left[0] == left[1]);
 }
 
 static void check_feature_transfers() {
@@ -894,7 +911,7 @@ int main() {
     check_parallel_components();
     check_dispatch_ranges();
     check_pool_exception_recovery();
-    check_deadline_units();
+    check_work_budget();
     check_fast_spurs();
     check_thin_spur_allocations();
     check_soft_endpoint_bounds();

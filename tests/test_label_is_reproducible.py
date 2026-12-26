@@ -12,8 +12,18 @@ won, which cannot change the answer.
 One thread runs the same searches one after another. It used to run a
 different algorithm, which was slower on some images and colored them
 differently.
+
+The searches are limited by counted work, never by a clock. A clock runs
+out earlier on a busy machine, and hard graphs then came back with another
+coloring, or with one color more than asked for.
 """
+import json
+import os
+import signal
+import subprocess
+import sys
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -86,3 +96,67 @@ def test_same_coloring_while_the_machine_is_busy():
         for t in busy:
             t.join(timeout=10)
     assert not mismatches
+
+
+# Graphs that take 25 to 100 ms, most of it in the last searches the picker has.
+HARD_SEEDS = (0, 7, 8, 9, 16, 20, 23)
+
+
+def _hard_graph(seed, n=300, degree=15):
+    """A random graph that takes the picker's fallback searches to color."""
+    rng = np.random.default_rng(seed)
+    a, b = rng.integers(0, n, (2, 4 * n * degree))
+    pairs = np.unique(np.sort(np.stack([a, b], 1)[a != b], 1), axis=0)
+    return rng.permutation(pairs)[:n * degree // 2].astype(np.int32)
+
+
+_COLOR_HARD_GRAPHS = """
+import sys
+import numpy as np
+import ncolor
+graphs = [g for g in np.load(sys.argv[1])]
+print('ready', flush=True)
+for g in graphs:
+    print(np.asarray(ncolor.color_graph(g, n_vertices=300, n=6)).tolist(), flush=True)
+"""
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGSTOP"), reason="needs a way to pause a process")
+def test_same_coloring_when_the_process_barely_runs(tmp_path):
+    """Pausing the process makes the clock run without any work being done."""
+    graphs = [_hard_graph(seed) for seed in HARD_SEEDS]
+    np.save(tmp_path / "graphs.npy", np.stack(graphs))
+    want = [np.asarray(ncolor.color_graph(g, n_vertices=300, n=6)).tolist() for g in graphs]
+    child = subprocess.Popen([sys.executable, "-c", _COLOR_HARD_GRAPHS, str(tmp_path / "graphs.npy")],
+                             stdout=subprocess.PIPE, text=True)
+    try:
+        assert child.stdout.readline().strip() == "ready"
+        give_up = time.monotonic() + 120
+        while child.poll() is None and time.monotonic() < give_up:
+            os.kill(child.pid, signal.SIGSTOP)
+            time.sleep(0.03)
+            os.kill(child.pid, signal.SIGCONT)
+            time.sleep(0.003)
+        got = [json.loads(line) for line in child.stdout]
+    finally:
+        child.kill()
+        child.wait()
+    assert got == want
+
+
+@pytest.mark.parametrize("seed", [0, 8])
+def test_earlier_graphs_leave_no_trace(seed):
+    """An engine that colored something else gives what a new one gives.
+
+    The exact search used to leave an old coloring in its slot when it
+    failed. If that coloring happened to fit the next graph, as it can for
+    two nearly equal ones, it was returned.
+    """
+    def color(engine, graph):
+        return np.asarray(ncolor.color_graph(graph, n_vertices=300, n=6, _engine=engine))
+
+    graph = _hard_graph(seed)
+    engine = ncolor.Engine(n_threads=2)
+    color(engine, graph)
+    color(engine, _hard_graph(1))  # the exact search wins here, which swaps the first coloring into its slot
+    assert np.array_equal(color(engine, graph[:-3]), color(ncolor.Engine(n_threads=2), graph[:-3]))

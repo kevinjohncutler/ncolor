@@ -90,13 +90,8 @@ def test_engines_are_independent():
 def test_many_threads_on_one_engine_are_serialized_not_corrupted():
     """Sharing an Engine across threads is allowed; calls take turns.
 
-    Checked for validity, not for a matching coloring. The picker races
-    several searches under a wall-clock budget, so a loaded machine can
-    get a different, equally valid coloring of the same image: measured
-    directly, the alternatives had zero conflicts, the same foreground
-    and the same four colors, and differed only in which cell got which.
-    Asserting equality here makes the test fail under load and prove
-    nothing about corruption, which is what it is for.
+    Checked for validity; test_label_is_reproducible.py checks that the
+    coloring itself does not depend on load.
     """
     eng = ncolor.Engine(n_threads=2)
     images = [_image(s) for s in range(4)]

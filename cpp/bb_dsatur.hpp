@@ -21,13 +21,12 @@
 #pragma once
 
 #include <atomic>
-#include <chrono>
 #include <vector>
 #include <cstdint>
 #include <climits>
 #include <algorithm>
 
-#include "timing.hpp"
+#include "work_budget.hpp"
 
 namespace ncolor_cpp {
 
@@ -41,7 +40,7 @@ struct BBDSatur {
     std::vector<int32_t> sat_deg;    // [N] cached saturation (popcount of forbidden)
     int64_t node_count = 0;
     int64_t node_budget = 0;         // 0 = unbounded
-    int64_t deadline_ns = 0;         // 0 = no wall-clock cap
+    WorkBudget* budget = nullptr;    // null = only node_budget governs
     const std::atomic<bool>* cancel = nullptr;  // sibling-cancel flag
 
     // Pick the uncolored vertex with the highest saturation degree.
@@ -112,7 +111,7 @@ struct BBDSatur {
         //   PUSHED   → frame pushed for a freshly-picked u, keep searching
         //   COMPLETE → all vertices coloured; return true with colors[]
         //              intact (do NOT unwind — that would undo the answer)
-        //   LIMIT    → cancel/deadline/budget hit; unwind and return false
+        //   LIMIT    → cancel/budget hit; unwind and return false
         enum DResult : int { PUSHED = 0, COMPLETE = 1, LIMIT = 2 };
         auto descend = [&]() -> DResult {
             // Sibling-cancel: check on every descent so a winner from
@@ -120,13 +119,9 @@ struct BBDSatur {
             // promptly. Relaxed-load is essentially free with branch
             // prediction once the flag flips.
             if (cancel && cancel->load(std::memory_order_relaxed)) return LIMIT;
-            // Wall-clock deadline: per-node cost is O(N) (pick_next is
-            // a linear scan), so a fixed node budget can translate to
-            // seconds on large graphs. Check every descent when a
-            // deadline is set — steady_clock cost (~50-100 ns) is
-            // negligible vs the ~5 µs per descent at N=5000.
-            if (deadline_ns > 0 &&
-                steady_time_ns() > deadline_ns) return LIMIT;
+            // Per-node cost is O(N), since pick_next is a linear scan, so
+            // a fixed node budget alone can mean seconds on large graphs.
+            if (budget && !budget->charge(80 + N / 2)) return LIMIT;
             ++node_count;
             if (node_budget > 0 && node_count > node_budget) return LIMIT;
             const int32_t u = pick_next();
@@ -198,7 +193,7 @@ inline bool bb_dsatur(
     std::vector<uint8_t>& colors,
     int64_t node_budget = 0,
     const std::atomic<bool>* cancel = nullptr,
-    int64_t deadline_ns = 0)
+    WorkBudget* budget = nullptr)
 {
     if (N <= 0) { colors.clear(); return true; }
     if (k <= 0 || k > 7) return false;  // bitmask is uint8, supports up to k=7
@@ -210,7 +205,7 @@ inline bool bb_dsatur(
     s.forbidden.assign((size_t)N, 0);
     s.sat_deg.assign((size_t)N, 0);
     s.node_budget = node_budget;
-    s.deadline_ns = deadline_ns;
+    s.budget = budget;
     s.cancel = cancel;
     if (s.recurse()) {
         colors = std::move(s.colors);

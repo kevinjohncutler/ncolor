@@ -157,3 +157,38 @@ def test_soft_edges_outside_int32_raise_too():
 def test_int64_edges_within_int32_are_accepted():
     colors = ncolor.color_graph(np.array([[0, 1], [1, 2]], dtype=np.int64), 3)
     assert colors[0] != colors[1] and colors[1] != colors[2]
+
+
+def _touching(n_cells, neighbors, seed=0):
+    """Points in a square, joined when close, with that many neighbors on average."""
+    xy = np.random.default_rng(seed).random((n_cells, 2))
+    apart = ((xy[:, None] - xy[None]) ** 2).sum(-1)
+    a, b = np.nonzero(np.triu(apart < neighbors / (n_cells * np.pi), 1))
+    return np.stack([a, b], 1)
+
+
+@pytest.mark.parametrize("n", [4, 20])
+@pytest.mark.parametrize("neighbors", [6, 30, 100, 300])
+def test_many_neighbors_still_give_a_valid_coloring(neighbors, n):
+    """The palette used to grow 30 times at most, which left conflicts."""
+    edges = _touching(1000, neighbors)
+    colors, used, conflicts = ncolor.color_graph(
+        edges, n_vertices=1000, n=n, return_n=True, return_conflicts=True)
+    assert conflicts == 0
+    assert (colors[edges[:, 0]] != colors[edges[:, 1]]).all()
+    assert used == colors.max() <= np.bincount(edges.ravel()).max() + 1
+
+
+def test_random_graph_with_300_neighbors_is_colored():
+    a, b = np.random.default_rng(0).integers(0, 1000, (2, 150_000))
+    colors, conflicts = ncolor.color_graph(
+        np.stack([a, b], 1), n_vertices=1000, n=20, return_conflicts=True)
+    assert conflicts == 0
+    assert colors.max() < 80
+
+
+def test_more_than_255_colors_needed_reports_conflicts():
+    edges = np.stack(np.triu_indices(300, 1), 1)
+    colors, used, conflicts = ncolor.color_graph(
+        edges, n_vertices=300, return_n=True, return_conflicts=True)
+    assert used == 255 and conflicts == 45   # 45 vertices each share one color

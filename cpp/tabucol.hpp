@@ -21,10 +21,9 @@
 #include <cstdint>
 #include <climits>
 #include <algorithm>
-#include <chrono>
 
 #include "intrinsics.hpp"
-#include "timing.hpp"
+#include "work_budget.hpp"
 
 namespace ncolor_cpp {
 
@@ -33,23 +32,23 @@ namespace ncolor_cpp {
 // adjacency; `colors[v]` must be in 1..k for every v in 1..N on entry
 // (call sites pass the conflicted greedy output, which already
 // satisfies this).
-// `deadline_ns`: if > 0, abort early when steady_clock::now() exceeds
-// this absolute timestamp (caller computes start + budget). 0 = no
-// deadline (only max_iters governs). Checked every 256 iters.
+// `budget`: stop and return false once this much work is done, across
+// every search charging to it. Null = only max_iters governs.
 // `cancel`: optional atomic bool; when set to true by another thread
 // (e.g. a sibling parallel worker that already found a winner), this
-// call aborts early and returns false. Checked every 256 iters
-// alongside the deadline. Used to bound parallel-race latency by the
+// call aborts early and returns false. Checked every iteration. Used to bound parallel-race latency by the
 // FIRST success, not the slowest in-flight worker's full budget.
 inline bool tabucol(
     const int32_t* indptr, const int32_t* indices, int32_t N,
     int32_t k, int max_iters,
     std::vector<uint8_t>& colors,
     uint64_t seed = 0,
-    int64_t deadline_ns = 0,
+    WorkBudget* budget = nullptr,
     const std::atomic<bool>* cancel = nullptr)
 {
     if (k <= 1) return false;
+    // Filling the tables below costs about 8 units an entry.
+    if (budget && !budget->charge(8 * (int64_t)N * (k + 1))) return false;
 
     auto cidx = [&](int32_t u, int32_t c) -> size_t {
         return (size_t)u * (size_t)(k + 1) + (size_t)c;
@@ -101,8 +100,8 @@ inline bool tabucol(
     int iters_since_best = 0;
     if (dbg_traj) {
         std::fprintf(stderr,
-            "[tabu seed=%llu] start total_conf=%d max_iters=%d deadline_ns=%lld\n",
-            (unsigned long long)seed, total_conf, max_iters, (long long)deadline_ns);
+            "[tabu seed=%llu] start total_conf=%d max_iters=%d budget=%lld\n",
+            (unsigned long long)seed, total_conf, max_iters, budget ? (long long)budget->left : -1LL);
     }
     for (int it = 0; it < max_iters; ++it) {
         if (total_conf == 0) {
@@ -111,26 +110,20 @@ inline bool tabucol(
                 (unsigned long long)seed, it);
             return true;
         }
-        // Check sibling-cancel and wall-clock deadline. Cancel is a
-        // simple atomic load (essentially free with branch
+        // Cancel is a simple atomic load (essentially free with branch
         // prediction); checking every iter lets us short-circuit
-        // immediately when a sibling worker wins. Deadline check is
-        // gated to every 32 iters so the chrono call (~50-100 ns)
-        // doesn't dominate inner-loop cost on small N.
+        // immediately when a sibling worker wins.
         if (cancel && cancel->load(std::memory_order_relaxed)) {
             if (dbg_traj) std::fprintf(stderr,
                 "[tabu seed=%llu] Canceled it=%d final=%d best=%d\n",
                 (unsigned long long)seed, it, total_conf, best_total);
             return false;
         }
-        if (deadline_ns > 0 && (it & 0x1f) == 0) {
-            const auto now = steady_time_ns();
-            if (now > deadline_ns) {
-                if (dbg_traj) std::fprintf(stderr,
-                    "[tabu seed=%llu] DEADLINE it=%d final=%d best=%d\n",
-                    (unsigned long long)seed, it, total_conf, best_total);
-                return false;
-            }
+        if (budget && budget->spent()) {
+            if (dbg_traj) std::fprintf(stderr,
+                "[tabu seed=%llu] BUDGET it=%d final=%d best=%d\n",
+                (unsigned long long)seed, it, total_conf, best_total);
+            return false;
         }
         if (dbg_traj && (it % 500 == 0)) {
             std::fprintf(stderr,
@@ -140,11 +133,13 @@ inline bool tabucol(
 
         int best_delta = INT_MAX;
         best_moves.clear();
+        int32_t n_conflicted = 0;
 
         for (size_t w = 0; w < in_conflict.size(); ++w) {
             for (uint64_t bits = in_conflict[w]; bits; bits &= bits - 1) {
                 const int32_t u = (int32_t)(w * 64) + ctz_u64(bits);
                 const uint8_t cu = colors[u];
+                ++n_conflicted;
                 const int32_t cur = conf[cidx(u, cu)];
                 for (int32_t c = 1; c <= k; ++c) {
                     if (c == cu) continue;
@@ -177,6 +172,8 @@ inline bool tabucol(
         auto [u, c_new] = best_moves[next32() % best_moves.size()];
         const uint8_t c_old = colors[u];
         colors[u] = (uint8_t)c_new;
+        if (budget) budget->charge(60 + (int64_t)n_conflicted * k + 3 * (int64_t)in_conflict.size()
+                                   + indptr[u + 1] - indptr[u]);
         for (int32_t j = indptr[u]; j < indptr[u + 1]; ++j) {
             const int32_t v = indices[j];
             --conf[cidx(v, c_old)];

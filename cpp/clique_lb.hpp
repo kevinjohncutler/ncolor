@@ -1,4 +1,4 @@
-// Clique-number lower bound for sparse graphs, with a wall-clock deadline.
+// Clique-number lower bound for sparse graphs, with a work budget.
 //
 // χ(G) ≥ ω(G) (chromatic ≥ clique number), so the picker can start at
 // max(n_colors, ω) instead of failing its way up one count at a time.
@@ -16,7 +16,7 @@
 // count below ω.
 //
 // Partial searches are still useful: any clique found is a valid lower
-// bound. Returns the largest clique found before the deadline or, when
+// bound. Returns the largest clique found within the budget or, when
 // ``target`` > 0, as soon as one of at least that size is found. Only
 // cliques larger than ``floor`` are searched for, since a caller that
 // will try ``floor`` colors anyway learns nothing from smaller ones; on
@@ -31,7 +31,7 @@
 
 #include "intrinsics.hpp"
 
-#include "timing.hpp"
+#include "work_budget.hpp"
 
 namespace ncolor_cpp {
 
@@ -52,21 +52,12 @@ struct LocalSearch {
     int best = 1;
     int floor = 0;   // cliques of this size or smaller are not sought
     int target = 0;
-    int64_t deadline_ns = 0;
-    bool deadline_hit = false;
-    uint64_t nodes = 0;
+    WorkBudget* budget = nullptr;  // null = no limit
     std::vector<uint64_t> cand;     // candidates at each depth
     std::vector<uint64_t> todo;     // branch set at each depth
 
-    bool stop() {
-        if (deadline_hit || (target > 0 && best >= target)) return true;
-        // Poll the clock on the first node and every 256 after.
-        if ((nodes++ & 0xff) == 0 && deadline_ns != 0 &&
-            steady_time_ns() > deadline_ns) {
-            deadline_hit = true;
-            return true;
-        }
-        return false;
+    bool stop() const {
+        return (budget && budget->spent()) || (target > 0 && best >= target);
     }
 
     // Extend a clique of ``r`` vertices by the candidates at ``depth``.
@@ -79,6 +70,7 @@ struct LocalSearch {
             return;
         }
         if (r + count <= std::max(best, floor)) return;
+        if (budget) budget->charge(100 + static_cast<int64_t>(count) * words);
         // Pivot on the candidate with the most candidate neighbors, so
         // only vertices outside its neighborhood need a branch.
         int pivot = -1, pivot_deg = -1;
@@ -103,7 +95,7 @@ struct LocalSearch {
                 const uint64_t* vrow = adj + static_cast<size_t>(v) * words;
                 for (int k = 0; k < words; ++k) next[k] = P[k] & vrow[k];
                 expand(r + 1, depth + 1);
-                if (deadline_hit || (target > 0 && best >= target)) return;
+                if (stop()) return;
                 P[w] &= ~(uint64_t{1} << b);
                 if (r + popcount_words(P, words) <= std::max(best, floor)) return;
             }
@@ -114,34 +106,34 @@ struct LocalSearch {
 }  // namespace clique_detail
 
 // Compute a lower bound on the clique number ω(G) of an undirected graph
-// in CSR form. Exact unless the deadline passes first. Entries out of
+// in CSR form. Exact unless the budget runs out first. Entries out of
 // range, self loops and repeated entries are ignored.
 inline int clique_lower_bound(
     int32_t N,
     const int32_t* indptr,
     const int32_t* indices,
     int target = 0,
-    int64_t deadline_ns = 0,
+    WorkBudget* budget = nullptr,
     int floor = 0)
 {
     if (N < 1) return 0;
     if (N == 1) return 1;
-    if (deadline_ns != 0 && steady_time_ns() > deadline_ns) return 1;
 
     clique_detail::LocalSearch s;
     s.target = target;
     s.floor = floor;
-    s.deadline_ns = deadline_ns;
+    s.budget = budget;
     std::vector<int32_t> slot(N, -1);   // local index of a higher neighbor
     std::vector<int32_t> higher;
     std::vector<uint64_t> adj;
     for (int32_t v = 0; v < N; ++v) {
-        if (s.deadline_hit || (target > 0 && s.best >= target)) break;
+        if (s.stop()) break;
         // A neighborhood too small to hold a clique larger than the one
         // already known (or the floor) needs no search. Counting first,
         // repeats included, keeps that check free of any bookkeeping.
         const int threshold = std::max(s.best, floor);
         int32_t upper = 0;
+        if (budget) budget->charge(indptr[v + 1] - indptr[v]);
         for (int32_t k = indptr[v]; k < indptr[v + 1]; ++k) upper += indices[k] > v;
         if (upper + 1 <= threshold) continue;
         higher.clear();
@@ -155,9 +147,11 @@ inline int clique_lower_bound(
         if (d + 1 > threshold) {
             const int words = (d + 63) / 64;
             adj.assign(static_cast<size_t>(d) * words, 0);
+            int64_t scanned = static_cast<int64_t>(d) * words;
             for (int a = 0; a < d; ++a) {
                 const int32_t u = higher[a];
                 uint64_t* row = adj.data() + static_cast<size_t>(a) * words;
+                scanned += indptr[u + 1] - indptr[u];
                 for (int32_t k = indptr[u]; k < indptr[u + 1]; ++k) {
                     const int32_t w = indices[k];
                     if (w < 0 || w >= N || w == u) continue;
@@ -165,6 +159,7 @@ inline int clique_lower_bound(
                     if (b >= 0) row[b >> 6] |= uint64_t{1} << (b & 63);
                 }
             }
+            if (budget) budget->charge(3 * scanned);
             s.words = words;
             s.adj = adj.data();
             s.cand.assign(static_cast<size_t>(d + 2) * words, 0);

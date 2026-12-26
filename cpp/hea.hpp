@@ -16,14 +16,13 @@
 
 #pragma once
 
-#include <chrono>
 #include <vector>
 #include <cstdint>
 #include <climits>
 #include <algorithm>
 #include "tabucol.hpp"
 
-#include "timing.hpp"
+#include "work_budget.hpp"
 
 namespace ncolor_cpp {
 
@@ -115,7 +114,7 @@ inline bool hea(
     int init_tabu_iters = 200,
     int gen_tabu_iters = 1000,
     uint64_t seed = 0,
-    int64_t deadline_ns = 0)
+    WorkBudget* budget = nullptr)
 {
     if (k <= 0 || N <= 0) return false;
 
@@ -135,22 +134,18 @@ inline bool hea(
             return true;
     }
 
-    // Helper: has the wall-clock deadline expired?
-    auto past_deadline = [&]() -> bool {
-        return deadline_ns > 0 &&
-               steady_time_ns() > deadline_ns;
-    };
+    // The TabuCol runs are the work here, and charge for it themselves.
+    auto out_of_budget = [&]() { return budget && budget->spent(); };
 
     // Build initial population: random colorings + brief TabuCol. Each
-    // init-TabuCol call passes the deadline so its inner loop bails on
-    // expiry — without this, a single deadline-blown call would burn
-    // its full iter budget regardless.
+    // init-TabuCol call shares the budget, so its inner loop stops when
+    // that runs out.
     std::vector<std::vector<uint8_t>> pop((size_t)pop_size,
                                           std::vector<uint8_t>((size_t)N, 1));
     std::vector<int> pop_conf((size_t)pop_size, 0);
     int best_idx = 0; int best_conf = INT_MAX;
     for (int p = 0; p < pop_size; ++p) {
-        if (past_deadline()) {
+        if (out_of_budget()) {
             pop_conf[p] = INT_MAX;
             continue;
         }
@@ -159,7 +154,7 @@ inline bool hea(
         }
         ncolor_cpp::tabucol(indptr, indices, N, k, init_tabu_iters,
                              pop[p], rs + (uint64_t)p * 0xc6a4a7935bd1e995ULL,
-                             deadline_ns);
+                             budget);
         pop_conf[p] = count_conflicts_csr(indptr, indices, N, pop[p].data());
         if (pop_conf[p] < best_conf) {
             best_conf = pop_conf[p];
@@ -175,7 +170,7 @@ inline bool hea(
     std::vector<uint8_t> child;
     child.reserve((size_t)N);
     for (int gen = 0; gen < max_generations; ++gen) {
-        if (past_deadline()) break;
+        if (out_of_budget()) break;
         // Select two distinct parents at random.
         int i1 = (int)(next32() % (uint32_t)pop_size);
         int i2 = (int)(next32() % (uint32_t)(pop_size - 1));
@@ -184,12 +179,10 @@ inline bool hea(
         // Crossover.
         gpx_crossover(pop[i1], pop[i2], N, k, child, rs);
 
-        // Refine — the generation-tabucol also takes the same
-        // deadline so a deadline that elapses mid-refine doesn't
-        // waste the full per-gen iter budget.
+        // Refine: this TabuCol shares the budget too.
         if (ncolor_cpp::tabucol(indptr, indices, N, k, gen_tabu_iters,
                                  child, rs + (uint64_t)gen * 0xbf58476d1ce4e5b9ULL,
-                                 deadline_ns)) {
+                                 budget)) {
             colors = child;
             return true;
         }

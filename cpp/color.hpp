@@ -18,6 +18,8 @@
 #include <cstring>
 #include <vector>
 
+#include "work_budget.hpp"
+
 namespace ncolor_cpp {
 
 inline void validate_color_count(int n_colors) {
@@ -124,7 +126,7 @@ inline bool color_graph_csr_legacy_impl(
         std::vector<uint8_t>& colors, bool welsh_powell = false,
         const double* weights = nullptr,
         const double* de_table = nullptr,
-        int weight_obj = 0) {
+        int weight_obj = 0, WorkBudget* budget = nullptr) {
     validate_color_count(n_colors);
     const bool use_weighted = welsh_powell && weights != nullptr &&
                               de_table != nullptr && weight_obj != 0;
@@ -249,6 +251,8 @@ inline bool color_graph_csr_legacy_impl(
 
         const int32_t row_beg = indptr[u];
         const int32_t row_end = indptr[u + 1];
+        // A visit reads the neighbors' colors, and mostly counts them too.
+        if (budget && !budget->charge(20 + 4 * static_cast<int64_t>(row_end - row_beg))) break;
         // Color 0 (not colored yet) counts as present, so that no neighbor
         // needs a branch.
         ColorSet<PaletteSize> mask;
@@ -379,12 +383,12 @@ inline bool color_graph_csr_legacy(
         int32_t n_colors, int32_t rand_period, int32_t offset, int64_t max_iter,
         std::vector<uint8_t>& colors, bool welsh_powell = false,
         const double* weights = nullptr, const double* de_table = nullptr,
-        int weight_obj = 0) {
+        int weight_obj = 0, WorkBudget* budget = nullptr) {
     if (n_colors < 64)
         return color_graph_csr_legacy_impl<64>(indptr, indices, N, n_colors,
-            rand_period, offset, max_iter, colors, welsh_powell, weights, de_table, weight_obj);
+            rand_period, offset, max_iter, colors, welsh_powell, weights, de_table, weight_obj, budget);
     return color_graph_csr_legacy_impl<256>(indptr, indices, N, n_colors,
-        rand_period, offset, max_iter, colors, welsh_powell, weights, de_table, weight_obj);
+        rand_period, offset, max_iter, colors, welsh_powell, weights, de_table, weight_obj, budget);
 }
 
 // Conflict check — true if any edge has same-colored endpoints.

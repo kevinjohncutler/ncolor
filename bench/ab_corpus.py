@@ -85,8 +85,7 @@ def tiles(H, block):
     A random label per pixel is the obvious stress case and the wrong
     one: 65536 mutually adjacent cells need thousands of colors, the
     uint8 output saturates at 255, and the cells that lose out come back
-    as background. Which ones depends on how far the picker gets inside
-    its wall-clock budget, so the output moves with machine load. A grid
+    as background. A grid
     of small blocks keeps the punishing cell count and the huge adjacency
     graph while staying 4-colorable and deterministic.
     """
