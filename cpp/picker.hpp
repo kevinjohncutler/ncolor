@@ -3,8 +3,8 @@
  * asked for. ncolor.label runs it on the cells that touch, ncolor.color_graph
  * on any list of edges.
  *
- *   1. A few greedy passes with the number of colors asked for (or the size
- *      of a clique, if one needs more) settle most label images.
+ *   1. A greedy pass with the number of colors asked for (or the size of a
+ *      clique, if one needs more) settles many label images.
  *   2. Otherwise color greedily with as many colors as that takes, which is
  *      always valid, and then look for a coloring with one color less until
  *      the number asked for is reached or a search fails.
@@ -16,9 +16,12 @@
  * them, and only the rest is searched.
  *
  * That is done by up to 16 independent tries of equal length, each an
- * evict_search with another seed. Tries are limited by counted work and the
- * lowest-numbered success wins, so the coloring depends on neither the thread
- * count nor the clock.
+ * evict_search with another seed. A try that works out rarely takes the work of
+ * more than two passes over the graph, so each gets a few and no more. When one
+ * fails, the vertices it fought over may prove that k colors are too few
+ * (too_few.hpp), which stops them all. Tries are limited by counted work
+ * and the lowest-numbered success wins, so the coloring depends on neither the
+ * thread count nor the clock.
  */
 
 #ifndef NCOLOR_PICKER_HPP
@@ -33,6 +36,7 @@
 #include "color.hpp"
 #include "evict.hpp"
 #include "threadpool.h"
+#include "too_few.hpp"
 #include "work_budget.hpp"
 
 namespace ncolor_cpp {
@@ -144,18 +148,28 @@ inline bool search_coloring(const int32_t* indptr, const int32_t* indices, int32
         ip.push_back(static_cast<int32_t>(ix.size()));
     }
 
-    // A try can at least color each vertex and evict some.
+    // A try can at least color each vertex and evict some. It works out within
+    // two passes over the graph 19 times out of 20, or else seldom at all.
     const int64_t least = 20'000 + int64_t{300} * n + evict_setup_work(n, k, ip[n]);
+    const int64_t pass = evict_pass_work(n, k, ip[n]);
     const int count = static_cast<int>(std::max<int64_t>(1, std::min<int64_t>(16, work / least)));
+    const int64_t each = std::max(least, std::min(work / count, 5 * pass));
     std::vector<std::vector<uint8_t>> tried(static_cast<size_t>(count));
+    std::atomic<bool> impossible{false};
     const int winner = lowest_success(pool, parallel, count, [&](int i, const std::atomic<bool>& cancel) {
         std::vector<uint8_t> c(static_cast<size_t>(n), 0);
-        WorkBudget budget{std::max(least, work / count)};
-        const bool ok = evict_search(ip.data(), ix.data(), n, k, c, static_cast<uint64_t>(i), budget, &cancel);
-        if (ok) tried[i] = std::move(c);
-        return ok;
+        std::vector<int32_t> prices;
+        WorkBudget budget{each}, proof{each};
+        if (evict_search(ip.data(), ix.data(), n, k, c, static_cast<uint64_t>(i), budget, &cancel, &prices)) {
+            tried[i] = std::move(c);
+            return true;
+        }
+        // A proof that none can succeed ends the search as a success would.
+        if (cancel.load(std::memory_order_relaxed) || !too_few_colors(ip.data(), ix.data(), n, k, prices, proof)) return false;
+        impossible.store(true, std::memory_order_relaxed);
+        return true;
     });
-    if (winner < 0) return false;
+    if (winner < 0 || impossible.load(std::memory_order_relaxed)) return false;
 
     colors.assign(static_cast<size_t>(N), 0);
     for (int32_t u = 0; u < n; ++u) colors[vertices[u]] = tried[winner][u];
@@ -199,8 +213,8 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors, int max_depth, int 
     const bool weighted = weight_obj != 0 && edge_weights != nullptr;
     const bool parallel = color_mode == 1 || (color_mode != 0 && static_cast<int64_t>(N) + M >= 500);
 
-    // Greedy passes with k colors from a few different starts.
-    auto greedy = [&](int k) {
+    // Greedy passes with k colors from ``count`` different starts.
+    auto greedy = [&](int k, int count) {
         std::vector<double> table;
         if (weighted && de_table) {
             // Colors beyond the given table count as equally far from all.
@@ -209,7 +223,6 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors, int max_depth, int 
                 std::copy_n(de_table + static_cast<size_t>(c) * (n_colors + 1), std::min(k, n_colors) + 1,
                             table.data() + static_cast<size_t>(c) * (k + 1));
         }
-        constexpr int count = 16;
         const int64_t visits = std::max<int64_t>(static_cast<int64_t>(indices.size()) + N + 1, 512);
         std::vector<std::vector<uint8_t>> tried(static_cast<size_t>(count));
         const int winner = lowest_success(pool, parallel, count, [&](int i, const std::atomic<bool>&) {
@@ -226,7 +239,7 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors, int max_depth, int 
 
     WorkBudget clique{5 * WORK_PER_MS};
     const int least = std::min(255, std::max(n_colors, clique_lower_bound(N, ip, ix, 0, &clique, n_colors)));
-    if (!greedy(least)) {
+    if (!greedy(least, weighted ? 16 : 1)) {
         const std::vector<uint8_t> first = colors;
         const SmallestLast last(ip, ix, N);
         colors.assign(static_cast<size_t>(N), 0);
@@ -257,7 +270,7 @@ inline int pick_coloring(int32_t N, int32_t M, int n_colors, int max_depth, int 
                 if (!colors[u]) colors[u] = rarest_color(ip, ix, u, least, colors.data());
         } else if (valid) {
             const std::vector<uint8_t> plain = colors;
-            if (!weighted || !greedy(used)) {
+            if (!weighted || !greedy(used, 16)) {
                 colors = plain;
                 balance_colors(ip, ix, N, used, colors);
             }

@@ -80,15 +80,22 @@ inline int64_t evict_setup_work(int32_t n, int k, int64_t entries) {
     return int64_t{8} * n * (k + 1) + int64_t{60} * n + 4 * entries;
 }
 
+// Work of a search that colors every vertex once and evicts none.
+inline int64_t evict_pass_work(int32_t n, int k, int64_t entries) {
+    return evict_setup_work(n, k, entries) + int64_t{50} * n + 6 * entries;
+}
+
 // Go on from ``colors``, 0 for none, to a valid coloring in 1..k. Of two
 // neighbors with one color, one loses it first. Returns false when ``budget``
 // ran out or ``cancel`` was set; ``colors`` is then valid but incomplete.
 // ``seed`` draws the order of vertices with equally many neighbors, by index
 // if 0, and breaks ties. How long a search takes depends heavily on it, so a
-// few short ones find what one long one may not.
+// few short ones find what one long one may not. ``prices`` receives how hard
+// each vertex was fought over.
 inline bool evict_search(const int32_t* indptr, const int32_t* indices, int32_t n, int k,
                          std::vector<uint8_t>& colors, uint64_t seed, WorkBudget& budget,
-                         const std::atomic<bool>* cancel = nullptr) {
+                         const std::atomic<bool>* cancel = nullptr,
+                         std::vector<int32_t>* prices = nullptr) {
     auto degree = [&](int32_t u) { return indptr[u + 1] - indptr[u]; };
     for (int32_t u = 0; u < n; ++u)
         for (int32_t j = indptr[u]; colors[u] && j < indptr[u + 1]; ++j)
@@ -112,7 +119,9 @@ inline bool evict_search(const int32_t* indptr, const int32_t* indices, int32_t 
 
     // What it costs to take a vertex's color. It goes up by 1 each time, so it
     // takes 16 times to count as much as one more vertex.
-    std::vector<int32_t> price(static_cast<size_t>(n), 16);
+    std::vector<int32_t> own;
+    std::vector<int32_t>& price = prices ? *prices : own;
+    price.assign(static_cast<size_t>(n), 16);
 
     // having[u * stride + c]: the prices of u's neighbors with color c, summed.
     // saturation[u]: how many colors they use.

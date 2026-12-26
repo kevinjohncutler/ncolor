@@ -103,8 +103,9 @@ does. `cpp/example_standalone.cpp` runs the pipeline from plain C++; see
 | `label_runs.hpp` | Number labels 1..N and the separate pieces of each, from runs of pixels, in any number of dimensions |
 | `format_labels.hpp` | Compact non-sequential labels to `1..N`; range-checked parallel casts from bool, any integer width and float |
 | `color.hpp` | BFS coloring + Welsh-Powell + repair |
-| `picker.hpp` | The coloring picker that `label` and `color_graph` run. Greedy passes with the number of colors asked for settle most images. Otherwise it starts from a valid greedy coloring and looks for one color less at a time, with many short independent searches on what is left after setting aside the vertices that can always be colored last. The lowest-numbered success wins and searches are limited by counted work, so the coloring depends on neither the thread schedule nor the clock |
+| `picker.hpp` | The coloring picker that `label` and `color_graph` run. A greedy pass with the number of colors asked for settles many images. Otherwise it starts from a valid greedy coloring and looks for one color less at a time, with many short independent searches on what is left after setting aside the vertices that can always be colored last. The lowest-numbered success wins and searches are limited by counted work, so the coloring depends on neither the thread schedule nor the clock |
 | `evict.hpp` | The search itself: color the most constrained vertex next and, when every color is taken, evict the neighbors that cost least |
+| `too_few.hpp` | Proves that a graph needs more colors, from the up to 64 vertices a failed search fought over most, so that the other searches can stop |
 | `clique_lb.hpp`, `work_budget.hpp` | Clique lower bound on the number of colors; the work limit every search charges to |
 | `kempe_sa.hpp` | Separately exposed Kempe-chain simulated annealing refinement |
 | `soft_color.hpp` | Corners first (four cells at a point get four colors if possible), then soft-edge local search (ILS + triangle weights), which remembers the Kempe chains it ruled out |
@@ -164,6 +165,13 @@ A few choices that aren't obvious from the code itself:
    need an extra color otherwise, this raised the share of 8 ms searches
    that succeed from about 72% to 97%, and 16 equal searches now do what
    took a schedule of short and long restarts.
+   How long to search follows from the graph, not from a fixed time. A
+   search that succeeds takes the work of two passes over the graph or
+   less in 95% of cases, so each gets five. When one fails, the
+   costs show which vertices it fought over, and an exact search of up to
+   64 of them often proves in some 0.1 ms that no coloring exists. A 3D
+   image of 120 cells that needs 7 colors took 2.4 ms to color with 8
+   threads and now takes 0.3 to 0.6 ms.
 9. **Range-checked casts.** Every entry point works on int32 labels.
    Inputs that can hold larger values (int64, uint32, uint64, float)
    are checked while they are cast, one compare per element folded

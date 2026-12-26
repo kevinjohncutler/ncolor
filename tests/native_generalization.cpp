@@ -525,6 +525,54 @@ static void check_search_coloring() {
     assert(!has_conflict_csr(ip.data(), ix.data(), 6, colors.data()));
 }
 
+// A graph is said to need more than k colors only if it does.
+static void check_too_few_colors() {
+    std::mt19937 rng(11);
+    int proven = 0, needed = 0;
+    for (int round = 0; round < 4000; ++round) {
+        const int32_t n = 4 + round % 7;
+        const uint32_t dense = 3 + rng() % 7;
+        std::vector<int32_t> a, b, ip, ix, price(static_cast<size_t>(n));
+        for (int32_t u = 0; u < n; ++u)
+            for (int32_t v = u + 1; v < n; ++v)
+                if (rng() % 10 < dense) { a.push_back(u); b.push_back(v); }
+        for (int32_t& p : price) p = static_cast<int32_t>(16 + rng() % 4);
+        build_csr_from_pairs(a.data(), b.data(), n, static_cast<int32_t>(a.size()), ip, ix);
+        for (int k = 2; k <= 4; ++k) {
+            // Go through all k^n colorings.
+            int64_t all = 1;
+            for (int32_t u = 0; u < n; ++u) all *= k;
+            bool colorable = false;
+            std::vector<int> c(static_cast<size_t>(n), 0);
+            for (int64_t i = 0; i < all && !colorable; ++i) {
+                colorable = true;
+                for (size_t e = 0; e < a.size() && colorable; ++e) colorable = c[a[e]] != c[b[e]];
+                for (int32_t u = 0; u < n && ++c[u] == k; ++u) c[u] = 0;
+            }
+            WorkBudget enough{WORK_PER_MS}, little{40};
+            const bool proof = too_few_colors(ip.data(), ix.data(), n, k, price, enough);
+            assert(!(proof && colorable));
+            assert(!(too_few_colors(ip.data(), ix.data(), n, k, price, little) && colorable));
+            proven += proof;
+            needed += !colorable;
+        }
+    }
+    // All are found but those in a part that is not connected to the start.
+    assert(needed > 1000 && proven > needed * 95 / 100);
+
+    // More vertices than are looked at, and as many colors as fit.
+    for (int32_t n : {5, 64, 65, 200}) {
+        std::vector<int32_t> a, b, ip, ix;
+        for (int32_t u = 0; u < n; ++u) for (int32_t v = u + 1; v < n; ++v) { a.push_back(u); b.push_back(v); }
+        build_csr_from_pairs(a.data(), b.data(), n, static_cast<int32_t>(a.size()), ip, ix);
+        const std::vector<int32_t> price(static_cast<size_t>(n), 16);
+        for (int k : {1, 4, 5, 62, 63, 64, 255}) {
+            WorkBudget budget{WORK_PER_MS};
+            assert(too_few_colors(ip.data(), ix.data(), n, k, price, budget) == (k < 63 && k < n));
+        }
+    }
+}
+
 static void check_corner_colors() {
     // A grid of cells: those that share a side are hard neighbors, those that
     // meet at a corner soft ones. Four colors keep all of them apart.
@@ -1053,6 +1101,7 @@ int main() {
     check_pool_exception_recovery();
     check_evict_search();
     check_search_coloring();
+    check_too_few_colors();
     check_corner_colors();
     check_work_budget();
     check_fast_spurs();

@@ -45,6 +45,9 @@ and versions follow [semantic versioning](https://semver.org/).
 - Dense 3D images and higher are faster to color, up to 2x with 8 threads. The
   last step, which keeps cells that nearly touch apart, now remembers what it
   ruled out until a cell involved changes color.
+- Images that need more colors than asked for no longer wait out a fixed search
+  time. A search gets as long as the graph is large, and stops early where a
+  few of the cells can be shown to need more colors by themselves.
 - `max_depth` is now either 1, which allows no more colors than `n` or a
   clique needs, or anything larger, which allows as many as necessary.
 - In C++, `pick_coloring` lost the arguments it no longer uses, and `hea.hpp`,
