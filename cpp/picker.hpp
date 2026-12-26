@@ -113,11 +113,11 @@ struct ColoringCore {
 // rare, the one that ``size`` counts least, if given.
 inline uint8_t rarest_color(const int32_t* indptr, const int32_t* indices, int32_t u, int k,
                             const uint8_t* colors, const int32_t* size = nullptr) {
-    int32_t near[256] = {0};
-    for (int32_t j = indptr[u]; j < indptr[u + 1]; ++j) ++near[colors[indices[j]]];
+    int32_t count[256] = {0};
+    for (int32_t j = indptr[u]; j < indptr[u + 1]; ++j) ++count[colors[indices[j]]];
     int best = 1;
     for (int c = 2; c <= k; ++c)
-        if (near[c] < near[best] || (size && near[c] == near[best] && size[c] < size[best])) best = c;
+        if (count[c] < count[best] || (size && count[c] == count[best] && size[c] < size[best])) best = c;
     return static_cast<uint8_t>(best);
 }
 
