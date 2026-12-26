@@ -37,6 +37,7 @@
 #endif
 #include <vector>
 
+#include "axes.hpp"
 #include "dispatch.hpp"
 #include "threadpool.h"
 
@@ -730,6 +731,17 @@ public:
                      : static_cast<double>(h_dist_[i]);
     }
     int64_t size() const { return size_; }
+
+    // Bring the labels into the order ``layout`` describes, and back, then
+    // also the distances if asked. The results are in lbl() and dist() or
+    // dist64() as before, but those pointers change.
+    void gather_slices(const SliceLayout& layout, ForkJoinPool& pool, int n_threads) {
+        for (const auto& s : layout.swaps) swap_axes_(s[0], s[1], s[2], pool, n_threads, false);
+    }
+    void scatter_slices(const SliceLayout& layout, ForkJoinPool& pool, int n_threads, bool distances) {
+        for (auto s = layout.swaps.rbegin(); s != layout.swaps.rend(); ++s)
+            swap_axes_((*s)[0], (*s)[2], (*s)[1], pool, n_threads, distances);
+    }
     // Per-worker envelope scratch (resized lazily).
     std::vector<EnvelopeScratch>& scratch() { return scratch_; }
     // Give back persistent image and worker scratch. Transpose and wide
@@ -750,6 +762,21 @@ public:
     // check (one byte per pixel, no zeroing needed between calls).
     std::vector<uint8_t>& nbr_scratch() { return nbr_; }
 private:
+    // (A, B, C) to (A, C, B).
+    void swap_axes_(int64_t A, int64_t B, int64_t C, ForkJoinPool& pool, int n_threads, bool distances) {
+        const bool narrow = distances && !wide_;
+        batch_transpose<int32_t>(lbl(), dist(), lbl_T(), narrow ? dist_T() : dist(), A, B, C,
+                                 pool, n_threads, narrow);
+        h_lbl_.swap(t_lbl_);
+        if (narrow) h_dist_.swap(t_dist_);
+        if (distances && wide_) {
+            std::vector<int64_t> moved(wide_dist_.size());
+            batch_transpose<int64_t>(dist64(), dist64(), moved.data(), moved.data(), A, B, C,
+                                     pool, n_threads, false);
+            wide_dist_.swap(moved);
+        }
+    }
+
     std::vector<int32_t> h_lbl_, h_dist_, t_lbl_, t_dist_;
     std::vector<int64_t> wide_dist_;
     bool wide_ = false;
@@ -763,10 +790,11 @@ private:
 
 // Choose distance storage from geometry, not pixel count. Reserve headroom
 // for squared ghost positions and envelope intersections in the wide path.
-inline bool l2_needs_wide_distance(const std::vector<int64_t>& shape) {
+inline bool l2_needs_wide_distance(const std::vector<int64_t>& shape, int first_axis = 0) {
     constexpr int64_t limit = INT64_MAX / 16;
     int64_t bound = 0;
-    for (int64_t n : shape) {
+    for (size_t d = static_cast<size_t>(first_axis); d < shape.size(); ++d) {
+        const int64_t n = shape[d];
         if (n <= 1) continue;
         const int64_t span = n - 1;
         if (span > limit / span || span * span > limit - bound)
@@ -855,25 +883,16 @@ inline void l2_sweep_axis_wide(int32_t* lbl, int64_t* dist,
 // two or more active axes then leave labels/distances in lbl_T()/dist_T()
 // and return the cyclically rotated active shape. Wide or 1D transforms
 // retain the original storage. Public expansion callers omit this request.
+// Axes before ``first_axis`` are not swept: each slice along them stands alone.
 inline void expand_labels_inplace(
         const int32_t* input, ExpandBuffers& bufs,
-        const std::vector<int64_t>& shape,
+        const std::vector<int64_t>& image_shape,
         ForkJoinPool& pool, int n_threads, bool wrap = false,
         bool keep_distances = true,
-        std::vector<int64_t>* final_shape = nullptr) {
+        std::vector<int64_t>* final_shape = nullptr, int first_axis = 0) {
     // Singleton axes contribute no distance. Removing them preserves axis
     // order and lets the first active axis use the sparse-seed fast pass.
-    if (shape.empty()) {
-        expand_labels_inplace(input, bufs, {1}, pool, n_threads, wrap, keep_distances, final_shape);
-        return;
-    }
-    if (shape.size() > 1 && std::find(shape.begin(), shape.end(), 1) != shape.end()) {
-        std::vector<int64_t> active;
-        for (int64_t n : shape) if (n != 1) active.push_back(n);
-        if (active.empty()) active.push_back(1);
-        expand_labels_inplace(input, bufs, active, pool, n_threads, wrap, keep_distances, final_shape);
-        return;
-    }
+    const std::vector<int64_t> shape = active_shape(image_shape, first_axis);
     if (final_shape) *final_shape = shape;
     const int ndim = static_cast<int>(shape.size());
     int64_t total = 1;
@@ -886,9 +905,9 @@ inline void expand_labels_inplace(
         std::memcpy(h_lbl, input, total * sizeof(int32_t));
     }
     if (total == 0) return;
-    if (l2_needs_wide_distance(shape)) {
+    if (l2_needs_wide_distance(shape, first_axis)) {
         bufs.use_wide_distance();
-        for (int ax = ndim - 1; ax >= 0; --ax)
+        for (int ax = ndim - 1; ax >= first_axis; --ax)
             l2_sweep_axis_wide(h_lbl, bufs.dist64(), shape, ax, pool, n_threads, wrap);
         return;
     }
@@ -896,7 +915,7 @@ inline void expand_labels_inplace(
     // we initialise dist explicitly below since the first axis routes to
     // envelope_pass instead of pass0.)
 
-    for (int ax = ndim - 1; ax >= 0; --ax) {
+    for (int ax = ndim - 1; ax >= first_axis; --ax) {
         const int64_t n = shape[ax];
         if (ax == ndim - 1) {
             const int64_t n_slices = total / n;
@@ -951,7 +970,7 @@ inline void expand_labels_inplace(
                 std::rotate(final_shape->begin(), final_shape->begin() + 1, final_shape->end());
             } else {
                 batch_transpose<int32_t>(t_lbl, t_dist, h_lbl, h_dist, A, C, B, pool, n_threads,
-                                          keep_distances || ax != 0);
+                                          keep_distances || ax != first_axis);
             }
         }
     }

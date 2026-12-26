@@ -170,7 +170,11 @@ class Ncolor {
     });
   }
 
-  /** Grow labels over the background. */
+  /**
+   * Grow labels over the background. ``axes`` or ``excludeAxes`` limits growth
+   * to some axes, for example ``excludeAxes: 0`` to keep the frames of a movie
+   * apart.
+   */
   expandLabels(labels, shape, options = {}) {
     const { out, ...rest } = options;
     return this.#withImage(labels, shape, rest, (at, set, scope) => {

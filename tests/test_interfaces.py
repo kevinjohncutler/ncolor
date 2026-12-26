@@ -232,6 +232,10 @@ def test_c_errors_are_reported(c):
         c.label(image, conn=1.5)
     with pytest.raises(ValueError, match=r"\(n\+1\) \* \(n\+1\) values"):
         c.label(image, de_table=np.ones(3))
+    with pytest.raises(ValueError, match="expand_axes or expand_exclude_axes, not both"):
+        c.label(image, expand_axes=0, expand_exclude_axes=1)
+    with pytest.raises(ValueError, match="exclude_axes: axis 2 is out of range"):
+        c.expandLabels(image, exclude_axes=np.array([0, 2]))
     with pytest.raises(ValueError, match="no result 'pairs'"):
         c.label(image)
         c.result("pairs")

@@ -8,7 +8,8 @@ from ._engines import _use
 
 
 def expand_labels(label_image, p: int = 2, *, metric: str | None = None,
-                  wrap: bool = False, mode: str = "standard", _engine=None):
+                  wrap: bool = False, mode: str = "standard",
+                  axes=None, exclude_axes=None, _engine=None):
     """Label expansion across background pixels.
 
     Two expansion algorithms are available, selected by ``mode``:
@@ -28,6 +29,16 @@ def expand_labels(label_image, p: int = 2, *, metric: str | None = None,
       expansion and cleanup honor ``wrap=True``. Singleton axes do not
       affect the result.
 
+    ``axes`` lists the axes to grow along, and ``exclude_axes`` the axes
+    to leave out; give one or the other. Both take an int or a sequence
+    of ints, and negative numbers count from the last axis. Every slice
+    along the axes left out is expanded, and in ``"clean"`` mode cleaned,
+    on its own, so the result equals stacking the expansions of the
+    slices. For a movie with time first, ``exclude_axes=0`` grows labels
+    within each frame and never from one frame into another. A slice
+    without any label stays background. The default grows along every
+    axis, and leaving out every axis returns the labels unchanged.
+
     Accepts any integer, bool or float label array; the cast to the
     engine's int32 runs in parallel inside the call. Labels are kept as
     they are, so an input holding a value outside the int32 range raises
@@ -45,4 +56,5 @@ def expand_labels(label_image, p: int = 2, *, metric: str | None = None,
 
     with _use(_engine) as eng:
         return eng._expand.expand_labels(
-            label_image, p=int(p), wrap=bool(wrap), mode=mode)
+            label_image, p=int(p), wrap=bool(wrap), mode=mode,
+            axes=axes, exclude_axes=exclude_axes)

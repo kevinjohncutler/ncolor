@@ -20,6 +20,11 @@ const { colors, n } = nc.label(labels, [height, width]);
 dimensions from two up. Options are the Python keywords in camel case, for
 example `softConn` or `expandMode`, with the same defaults.
 
+For a movie or a stack of widely spaced planes, `label(movie, [frames, height,
+width], { expandExcludeAxes: 0 })` grows labels within each frame only, and
+`expandAxes: [1, 2]` says the same. `expandLabels` and `expandWithDistance` call
+these `excludeAxes` and `axes`.
+
 | tool | result |
 |---|---|
 | `label`, `prepareLabels`, `colorGraph` | colors for an image, repeated colorings of one image, colors for a graph |

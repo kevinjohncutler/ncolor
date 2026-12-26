@@ -169,6 +169,22 @@ public:
         field = {previous_.data(), static_cast<int64_t>(previous_.size()), true};
     }
 
+    // One axis number or an array of them.
+    void read(const char* name, AxisChoice::List& field) {
+        const auto* value = find_(name);
+        if (!value) return;
+        field.given = true;
+        if (const auto* a = std::get_if<Array>(value)) {
+            std::vector<int32_t> axes(static_cast<size_t>(a->count));
+            copy_to_int32({a->bytes.data(), a->dtype, {a->count}}, axes.data(), name, /*integer_only=*/true);
+            field.axes.assign(axes.begin(), axes.end());
+        } else {
+            int axis = 0;
+            read(name, axis);
+            field.axes = {axis};
+        }
+    }
+
     void read_palette(const char* name, const double*& field, int n_colors) {
         if (!read_values_(name, palette_)) return;
         const size_t side = static_cast<size_t>(n_colors) + 1;
@@ -240,6 +256,8 @@ void read_label_options(Options& in, LabelOptions& o) {
     in.read("format_input", o.format_input);
     in.read("expand", o.expand);
     in.read("expand_mode", o.expand_mode);
+    in.read("expand_axes", o.expand_axes.only);
+    in.read("expand_exclude_axes", o.expand_axes.except);
     in.read("color_mode", o.color_mode);
     in.read("wrap", o.wrap);
     in.read("first_seen", o.first_seen);
@@ -261,6 +279,13 @@ void read_label_options(Options& in, LabelOptions& o) {
 }
 
 struct Metric { int p = 2; bool wrap = false; };
+
+void read_growth(Options& in, Metric& m, AxisChoice& axes) {
+    in.read("p", m.p);
+    in.read("wrap", m.wrap);
+    in.read("axes", axes.only);
+    in.read("exclude_axes", axes.except);
+}
 
 Metric read_metric(const ncolor_options* options, const char* function) {
     Metric m;
@@ -463,13 +488,13 @@ int ncolor_expand_labels(ncolor_engine* e, const void* labels, int dtype, int nd
     return guarded([&] {
         e->begin();
         Metric m;
+        AxisChoice axes;
         std::string mode = "standard";
         Options in(options, "expand_labels");
-        in.read("p", m.p);
-        in.read("wrap", m.wrap);
+        read_growth(in, m, axes);
         in.read("mode", mode);
         in.finish();
-        e->tools.expand_labels(image(labels, dtype, ndim, shape), out, m.p, m.wrap, is_clean_mode(mode));
+        e->tools.expand_labels(image(labels, dtype, ndim, shape), out, m.p, m.wrap, is_clean_mode(mode), axes);
         return 0;
     });
 }
@@ -478,8 +503,12 @@ int ncolor_expand_with_distance(ncolor_engine* e, const void* labels, int dtype,
                                 const ncolor_options* options, int32_t* out, double* distance) {
     return guarded([&] {
         e->begin();
-        const Metric m = read_metric(options, "expand_with_distance");
-        e->tools.expand_labels_with_dist(image(labels, dtype, ndim, shape), out, distance, m.p, m.wrap);
+        Metric m;
+        AxisChoice axes;
+        Options in(options, "expand_with_distance");
+        read_growth(in, m, axes);
+        in.finish();
+        e->tools.expand_labels_with_dist(image(labels, dtype, ndim, shape), out, distance, m.p, m.wrap, axes);
         return 0;
     });
 }

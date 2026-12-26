@@ -67,6 +67,13 @@ const throws = (body, pattern) => { try { body(); return false; } catch (e) { re
 check('nested arrays need no shape', nc.label([[1, 1, 0], [0, 2, 2]]).colors.length === 6);
 check('unknown options are refused', throws(() => nc.label([[1]], null, { colour: 3 }), /unknown option 'colour'/));
 check('engine errors come through', throws(() => nc.label([[1, 2]], null, { n: 0 }), /number of colors/));
+check('axes take a number or an array', (() => {
+  const movie = [[[1, 0, 0]], [[0, 0, 0]], [[0, 0, 2]]];
+  return nc.expandLabels(movie, null, { excludeAxes: 0 }).join() === '1,1,1,0,0,0,2,2,2' &&
+    nc.expandLabels(movie, null, { axes: [-1] }).join() === '1,1,1,0,0,0,2,2,2' &&
+    nc.expandLabels(movie, null, { axes: [] }).join() === '1,0,0,0,0,0,0,0,2';
+})());
+check('axes are checked', throws(() => nc.label([[1, 2]], null, { expandAxes: 2 }), /axis 2 is out of range/));
 check('shapes are checked', throws(() => nc.label(new Int32Array(6), [2, 2]), /does not match/));
 check('out is filled and returned', (() => {
   const out = new Uint8Array(6);

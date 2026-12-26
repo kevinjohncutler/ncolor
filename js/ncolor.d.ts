@@ -27,6 +27,10 @@ export interface ContactOptions {
   conn?: number;
   expand?: boolean;
   expandMode?: 'clean' | 'standard';
+  /** Axes labels grow along, default all. Contacts still count along every axis. */
+  expandAxes?: Axes;
+  /** Or the axes they do not grow along, such as 0 for a movie with time first. */
+  expandExcludeAxes?: Axes;
   formatInput?: boolean;
   p?: 1 | 2;
   wrap?: boolean;
@@ -80,6 +84,14 @@ export interface PreparedLabels {
 
 export interface Csr { indptr: ArrayLike<number>; indices: ArrayLike<number> }
 export interface Metric { p?: 1 | 2; wrap?: boolean }
+/** One axis or several. Negative numbers count from the last axis. */
+export type Axes = number | ReadonlyArray<number> | Int32Array;
+/** Give ``axes`` to grow along or ``excludeAxes`` to leave out, not both. */
+export interface Growth extends Metric {
+  axes?: Axes;
+  /** Each slice along these axes is expanded on its own. */
+  excludeAxes?: Axes;
+}
 
 export interface Ncolor {
   readonly threads: number;
@@ -100,8 +112,8 @@ export interface Ncolor {
     firstSeen?: boolean; out?: Int32Array;
   }): { labels: Int32Array; nLabels: number; nRemoved: number; hadDisjoint: boolean };
   expandLabels(labels: Image, shape?: Shape,
-    options?: Metric & { mode?: 'standard' | 'clean'; out?: Int32Array }): Int32Array;
-  expandWithDistance(labels: Image, shape?: Shape, options?: Metric): { labels: Int32Array; distance: Float64Array };
+    options?: Growth & { mode?: 'standard' | 'clean'; out?: Int32Array }): Int32Array;
+  expandWithDistance(labels: Image, shape?: Shape, options?: Growth): { labels: Int32Array; distance: Float64Array };
   connectedComponents(image: Image, shape?: Shape, options?: { conn?: number; perLabel?: boolean; out?: Int32Array }):
     { labels: Int32Array; n: number; sourceLabels?: Int32Array };
   regionprops(labels: Image, shape?: Shape, options?: { nLabels?: number }): {

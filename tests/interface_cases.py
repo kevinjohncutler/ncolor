@@ -66,6 +66,9 @@ def cases():
         label(flat, **options)
         if "extra_edges" not in options and "soft_extra_edges" not in options:
             label(volume, **options)
+    for options in ({"expand_exclude_axes": 0}, {"expand_axes": np.array([0, -1])},
+                    {"expand_exclude_axes": np.array([2]), "expand_mode": "standard", "p": 1, "wrap": True}):
+        label(volume, **options)
     label(torus, wrap=True)
     label(torus, wrap=True, expand_mode="standard")
 
@@ -97,7 +100,10 @@ def cases():
     for image in (flat, volume, line):
         for options in ({}, {"p": 1}, {"mode": "clean"}, {"wrap": True}, {"wrap": True, "mode": "clean", "p": 1}):
             add("expandLabels", image, options=options, value=ncolor.expand_labels(image, **options))
-    for options in ({}, {"p": 1}, {"wrap": True}):
+    for options in ({"exclude_axes": 0}, {"axes": np.array([0, -1]), "mode": "clean"}, {"axes": 1, "p": 1},
+                    {"axes": np.array([], np.int32)}):
+        add("expandLabels", volume, options=options, value=ncolor.expand_labels(volume, **options))
+    for options in ({}, {"p": 1}, {"wrap": True}, {"exclude_axes": -1}):
         labels, distance = engine.expand_labels_with_dist(torus, **options)
         add("expandWithDistance", torus, options=options, labels=labels, distance=distance)
 

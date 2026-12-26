@@ -584,6 +584,38 @@ struct FormatResult {
     bool had_disjoint = false; // some label had more than one component
 };
 
+// Every expansion runs through here. ``layout`` says which axes labels grow
+// along. Labels end up in ``output``, or in bufs.lbl() without one, and
+// distances in ``bufs``. ``input`` may be either of those two label buffers.
+// ``final_shape`` is only for layouts that sweep every axis.
+inline void expand_slices(const int32_t* input, int32_t* output, ExpandBuffers& bufs,
+                          const SliceLayout& layout, ForkJoinPool& pool, int n_threads,
+                          int p, bool clean, bool wrap, bool keep_distances,
+                          std::vector<int64_t>* final_shape = nullptr) {
+    const bool moved = !layout.swaps.empty();
+    if (moved) {
+        if (input != bufs.lbl()) {
+            int64_t total = 1;
+            for (int64_t extent : layout.shape) total *= extent;
+            bufs.resize(total);
+            std::memcpy(bufs.lbl(), input, static_cast<size_t>(total) * sizeof(int32_t));
+        }
+        bufs.gather_slices(layout, pool, n_threads);
+        input = bufs.lbl();
+    }
+    // L1 sweeps the labels in place, so it can work in the caller's buffer.
+    const bool direct = !clean && p == 1 && output && !moved;
+    if (clean) expand_labels_clean_inplace(input, bufs, layout.shape, pool, n_threads, p, wrap,
+                                           keep_distances, final_shape, layout.first_axis);
+    else if (p == 2) expand_labels_inplace(input, bufs, layout.shape, pool, n_threads, wrap,
+                                           keep_distances, final_shape, layout.first_axis);
+    else expand_labels_lp<1>(input, direct ? output : bufs.lbl(), bufs, layout.shape, pool, n_threads,
+                             wrap, keep_distances, layout.first_axis);
+    if (moved) bufs.scatter_slices(layout, pool, n_threads, keep_distances);
+    if (output && !direct && output != bufs.lbl())
+        std::memcpy(output, bufs.lbl(), static_cast<size_t>(bufs.size()) * sizeof(int32_t));
+}
+
 // Voronoi expansion, label compaction, and the other label-image tools on one
 // pool, with buffers that persist so the only per-call cost is the dispatch.
 class ExpandEngine {
@@ -632,38 +664,35 @@ public:
     // Voronoi expansion under the L_p metric: p=1 is the Saito-Toriwaki sweep,
     // p=2 the Felzenszwalb envelope. ``clean`` adds the sticky bridge and stub
     // barriers of expand_clean.hpp. Label identities are kept, so a value
-    // outside int32 is an error rather than a reason to renumber.
+    // outside int32 is an error rather than a reason to renumber. ``axes``
+    // limits growth, and the clean mode's cleanup, to slices of the image.
     void expand_labels(const ArrayView& labels, int32_t* out, int p = 2, bool wrap = false,
-                       bool clean = false) {
+                       bool clean = false, const AxisChoice& axes = {}) {
         check_metric_(p, "expand_labels");
+        const SliceLayout layout = layout_(labels, axes);
         const int64_t total = labels.size();
         if (total == 0) return;
         std::lock_guard<std::mutex> engine_lock(pool_->mu);
         if (clean || p == 2) {
             bufs_.resize(total);
             cast_into_(labels, bufs_.lbl(), "expand_labels");
-            if (clean) {
-                expand_labels_clean_inplace(bufs_.lbl(), bufs_, labels.shape, pool_->pool,
-                                            n_threads_, p, wrap, false);
-                std::memcpy(out, bufs_.lbl(), bufs_.size() * sizeof(int32_t));
-            } else {
-                expand_labels_lp<2>(bufs_.lbl(), out, bufs_, labels.shape, pool_->pool,
-                                    n_threads_, wrap, false);
-            }
         } else {
             cast_into_(labels, out, "expand_labels");
-            expand_labels_lp<1>(out, out, bufs_, labels.shape, pool_->pool, n_threads_, wrap);
         }
+        expand_slices(clean || p == 2 ? bufs_.lbl() : out, out, bufs_, layout, pool_->pool,
+                      n_threads_, p, clean, wrap, /*keep_distances=*/false);
     }
 
     // As expand_labels, and also the distance to the nearest label pixel
-    // (Euclidean for p=2, L1 for p=1).
+    // (Euclidean for p=2, L1 for p=1). Pixels of a slice without any label
+    // stay 0, at the large finite distance that an image without labels gets.
     void expand_labels_with_dist(const ArrayView& labels, int32_t* out, double* dist,
-                                 int p = 2, bool wrap = false) {
+                                 int p = 2, bool wrap = false, const AxisChoice& axes = {}) {
         check_metric_(p, "expand_labels_with_dist");
+        const SliceLayout layout = layout_(labels, axes);
         std::lock_guard<std::mutex> engine_lock(pool_->mu);
         std::vector<int32_t> converted;
-        sweep_(as_int32_(labels, converted, "expand_labels_with_dist"), out, labels.shape, p, wrap);
+        sweep_(as_int32_(labels, converted, "expand_labels_with_dist"), out, layout, p, wrap);
         for (int64_t i = 0, total = labels.size(); i < total; ++i) dist[i] = distance_(i, p);
     }
 
@@ -679,13 +708,14 @@ public:
         std::lock_guard<std::mutex> engine_lock(pool_->mu);
         std::vector<int32_t> converted, masked(static_cast<size_t>(total)), scratch(static_cast<size_t>(total));
         const int32_t* src = as_int32_(labels, converted, "per_class_min_edt");
+        const SliceLayout layout(labels.shape);
         std::fill_n(out, static_cast<int64_t>(n_classes) * total, std::numeric_limits<double>::infinity());
         for (int c = 1; c <= n_classes; ++c) {
             const bool any = mask_seeds_(src, masked, [&](int32_t u) {
                 return u > 0 && u < n_class_of && class_of[u] == c;
             });
             if (!any) continue;
-            sweep_(masked.data(), scratch.data(), labels.shape, p, wrap);
+            sweep_(masked.data(), scratch.data(), layout, p, wrap);
             double* field = out + static_cast<int64_t>(c - 1) * total;
             for (int64_t i = 0; i < total; ++i) field[i] = distance_(i, p);
         }
@@ -702,11 +732,12 @@ public:
         std::lock_guard<std::mutex> engine_lock(pool_->mu);
         std::vector<int32_t> converted, masked(static_cast<size_t>(total)), scratch(static_cast<size_t>(total));
         const int32_t* src = as_int32_(labels, converted, "pairwise_nearest_distance");
+        const SliceLayout layout(labels.shape);
         std::fill_n(out, static_cast<int64_t>(n_labels) * n_labels, std::numeric_limits<double>::infinity());
         for (int i = 0; i < n_labels; ++i) out[static_cast<int64_t>(i) * n_labels + i] = 0.0;
         for (int32_t u = 1; u <= n_labels; ++u) {
             if (!mask_seeds_(src, masked, [u](int32_t v) { return v == u; })) continue;
-            sweep_(masked.data(), scratch.data(), labels.shape, p, wrap);
+            sweep_(masked.data(), scratch.data(), layout, p, wrap);
             double* row = out + static_cast<int64_t>(u - 1) * n_labels;
             for (int64_t i = 0; i < total; ++i) {
                 const int32_t v = src[i];
@@ -776,6 +807,10 @@ private:
         if (p != 1 && p != 2) throw std::invalid_argument(std::string(name) + ": p must be 1 or 2");
     }
 
+    static SliceLayout layout_(const ArrayView& labels, const AxisChoice& axes) {
+        return SliceLayout(labels.shape, axes.resolve(labels.ndim(), "axes", "exclude_axes"));
+    }
+
     template <typename T>
     static bool equals_(T v, const FormatOptions::Marker& m) {
         if (!m.exact) return false;
@@ -843,9 +878,9 @@ private:
         return storage.data();
     }
 
-    void sweep_(const int32_t* src, int32_t* out, const std::vector<int64_t>& shape, int p, bool wrap) {
-        if (p == 2) expand_labels_lp<2>(src, out, bufs_, shape, pool_->pool, n_threads_, wrap);
-        else        expand_labels_lp<1>(src, out, bufs_, shape, pool_->pool, n_threads_, wrap);
+    void sweep_(const int32_t* src, int32_t* out, const SliceLayout& layout, int p, bool wrap) {
+        expand_slices(src, out, bufs_, layout, pool_->pool, n_threads_, p, /*clean=*/false, wrap,
+                      /*keep_distances=*/true);
     }
 
     // Distance left by the last sweep_. L2 sweeps keep squared distances.
@@ -940,6 +975,9 @@ struct LabelOptions {
     bool format_input = true;      // compact labels first; false needs 1..N already
     bool expand = true;            // Voronoi-expand before finding neighbors
     std::string expand_mode = "clean";   // or "standard"
+    // Axes to grow along, by default all. Each slice along the others grows,
+    // and is cleaned, on its own. Contacts still count along every axis.
+    AxisChoice expand_axes;
     int color_mode = -1;           // picker: -1 auto, 0 serial attempts, 1 always race
     bool wrap = false;             // periodic boundaries
     bool first_seen = false;       // number cells in scan order
@@ -1388,6 +1426,7 @@ private:
         if (conn < 1 || conn > ndim) throw std::invalid_argument("label: conn must be in [1, ndim]");
         if (p != 1 && p != 2) throw std::invalid_argument("label: p must be 1 or 2");
         if (opt.de_table) validate_palette(opt.de_table, n_colors);
+        const SliceLayout layout(shape, opt.expand_axes.resolve(ndim, "expand_axes", "expand_exclude_axes"));
 
         PreparedRaster snapshot;
         int n_used = 0;
@@ -1488,9 +1527,7 @@ private:
             //
             // When expand=True the ND driver dispatches on p at compile
             // time: p=1 → Saito-Toriwaki sweep; p=2 → Felzenszwalb
-            // envelope. Result lands in expand_bufs_.lbl(); the
-            // ``input == output`` self-copy guards inside LpExpand
-            // variants make this a no-op when expand_input == expanded.
+            // envelope. Result lands in expand_bufs_.lbl().
             // Resolve expand strategy. Default is "clean": ND Lp Voronoi
             // expand fused with an antipodal-bridge test and a despur
             // peel-back cascade in one pass (subsumes despur, so
@@ -1527,32 +1564,16 @@ private:
                     shape, conn, connect_radius);
                 exact_weight_order = 2 * max_distance * total * neighbors <= (uint64_t{1} << 53);
             }
-            const bool retained = retain_layout && expand && p == 2 && active_axes == 2
+            const bool retained = retain_layout && expand && !layout.first_axis && p == 2 && active_axes == 2
                 && total >= 262144 && !clean_mask && despur_iters == 0 && (weight_objective == 0 || exact_weight_order)
                 && std::all_of(shape.begin(), shape.end(), [](int64_t extent) {
                     return extent == 1 || extent >= 128;
                 }) && !l2_needs_wide_distance(shape);
 
             if (expand) {
-                if (clean) {
-                    // Voronoi expand + antipodal-bridge test + despur
-                    // cascade (ND, Lp). Single pass does the EDT sweep +
-                    // antipodal bridge removal + despur cascade; result
-                    // lands in expand_bufs_.lbl() which `expanded`
-                    // already points to.
-                    expand_labels_clean_inplace(
-                        expand_input, expand_bufs_, shape,
-                        pool_->pool, n_threads_, p, wrap, keep_distances, retained ? &graph_shape : nullptr);
-                } else {
-                    if (p == 2) {
-                        if (retained) expand_labels_inplace(expand_input, expand_bufs_,
-                            shape, pool_->pool, n_threads_, wrap, keep_distances, &graph_shape);
-                        else expand_labels_lp<2>(expand_input, expanded, expand_bufs_,
-                            shape, pool_->pool, n_threads_, wrap, keep_distances);
-                    } else {
-                        expand_labels_lp<1>(expand_input, expanded, expand_bufs_, shape, pool_->pool, n_threads_, wrap);
-                    }
-                }
+                expand_slices(expand_input, nullptr, expand_bufs_, layout, pool_->pool, n_threads_,
+                              p, clean, wrap, keep_distances, retained ? &graph_shape : nullptr);
+                expanded = expand_bufs_.lbl();
             }
             // (Suppress unused-var warning when expand=false - expanded
             // already equals expand_input == expand_bufs_.lbl().)
@@ -1606,20 +1627,29 @@ private:
             if (despur_iters > 0 && expand) {
                 lut_lbl_.assign(expanded, expanded + total);
                 lut_lbl_ptr = lut_lbl_.data();
-                if (despur_remove_thin) {
-                    delete_spurs_labels_nd_inplace<int32_t>(
-                        expanded, shape, /*threshold=*/1,
-                        despur_iters, &pool_->pool, n_threads_,
-                        despur_remove_thin);
-                } else {
-                    despur_face_count_.assign((size_t)total, 0);
-                    compute_face_count_nd<int32_t>(
-                        expanded, despur_face_count_.data(), shape,
-                        &pool_->pool, n_threads_);
-                    despur_via_face_count_nd<int32_t>(
-                        expanded, despur_face_count_.data(), shape,
-                        /*threshold=*/1, &pool_->pool, n_threads_, despur_iters);
+                // Spurs are judged within the slices that grew.
+                expand_bufs_.gather_slices(layout, pool_->pool, n_threads_);
+                const std::vector<int64_t> slice_shape = layout.slice_shape();
+                const int64_t slices = layout.slices(), slice_size = slices ? total / slices : 0;
+                if (!despur_remove_thin) despur_face_count_.assign((size_t)slice_size, 0);
+                for (int64_t s = 0; s < slices; ++s) {
+                    int32_t* slice = expand_bufs_.lbl() + s * slice_size;
+                    if (despur_remove_thin) {
+                        delete_spurs_labels_nd_inplace<int32_t>(
+                            slice, slice_shape, /*threshold=*/1,
+                            despur_iters, &pool_->pool, n_threads_,
+                            despur_remove_thin);
+                    } else {
+                        compute_face_count_nd<int32_t>(
+                            slice, despur_face_count_.data(), slice_shape,
+                            &pool_->pool, n_threads_);
+                        despur_via_face_count_nd<int32_t>(
+                            slice, despur_face_count_.data(), slice_shape,
+                            /*threshold=*/1, &pool_->pool, n_threads_, despur_iters);
+                    }
                 }
+                expand_bufs_.scatter_slices(layout, pool_->pool, n_threads_, /*distances=*/false);
+                expanded = expand_bufs_.lbl();
                 stage("despur");
             }
 

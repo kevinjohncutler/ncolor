@@ -21,6 +21,7 @@
 #include <limits>
 #include <vector>
 
+#include "axes.hpp"
 #include "dispatch.hpp"
 #include "threadpool.h"
 
@@ -123,30 +124,21 @@ inline void chamfer_l1_slab_pass(int32_t* __restrict lbl,
 // contiguous and vectorizes. Each band must be ≥ MIN_BAND_W ints; the
 // remaining parallelism comes from A. Mirrors numba's
 // _expand_l1_axis_propagate.
+//
+// Axes before ``first_axis`` are not swept: each slice along them stands alone.
 inline void chamfer_st_l1_nd(int32_t* lbl, int32_t* dist,
-                             const std::vector<int64_t>& shape,
+                             const std::vector<int64_t>& image_shape,
                              ForkJoinPool& pool, int n_threads,
-                             bool wrap = false) {
-    if (shape.empty()) {
-        chamfer_st_l1_nd(lbl, dist, {1}, pool, n_threads, wrap);
-        return;
-    }
-    if (shape.size() > 1 && std::find(shape.begin(), shape.end(), 1) != shape.end()) {
-        std::vector<int64_t> active;
-        for (int64_t n : shape) if (n != 1) active.push_back(n);
-        if (active.empty()) active.push_back(1);
-        chamfer_st_l1_nd(lbl, dist, active, pool, n_threads, wrap);
-        return;
-    }
+                             bool wrap = false, int first_axis = 0) {
+    const std::vector<int64_t> shape = active_shape(image_shape, first_axis);
     const int ndim = static_cast<int>(shape.size());
-    if (ndim == 0) return;
 
     // Each band processes ≥ this many contiguous ints per row. 256 ints =
     // 1 KB — a couple of vector registers' worth, plenty to amortise loop
     // overhead while still letting many threads share C when A is small.
     constexpr int64_t MIN_BAND_W = 256;
 
-    for (int ax = ndim - 1; ax >= 0; --ax) {
+    for (int ax = ndim - 1; ax >= first_axis; --ax) {
         int64_t A = 1, C = 1;
         for (int d = 0; d < ax; ++d)        A *= shape[d];
         for (int d = ax + 1; d < ndim; ++d) C *= shape[d];

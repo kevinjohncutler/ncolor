@@ -26,7 +26,8 @@ def label(lab, n=4, conn=1, max_depth=30, expand=True,
           extra_edges=None, connect_radius=1,
           min_contact=1, expand_mode="clean",
           soft_extra_edges=None, soft_conn=2, soft_radius=2,
-          clean_mask=False, _engine=None, _prepared=None):
+          clean_mask=False, expand_axes=None, expand_exclude_axes=None,
+          _engine=None, _prepared=None):
     """4-color graph coloring of a label image.
 
     Returns a uint8 image where every foreground pixel of ``lab`` has
@@ -70,6 +71,16 @@ def label(lab, n=4, conn=1, max_depth=30, expand=True,
             cleanup. Faster but graphs may contain K_5 obstructions
             at thin-cell convergences; included primarily for
             comparison / diagnostic use.
+
+    ``expand_axes`` lists the axes labels grow along, and
+    ``expand_exclude_axes`` the axes they do not; give one or the other,
+    as an int or a sequence of ints. Negative numbers count from the last
+    axis, and the default is every axis. Each slice along the axes left
+    out is expanded (and cleaned) on its own, as in
+    :func:`ncolor.expand_labels`. For a movie with time first, or a stack
+    with widely spaced planes, ``expand_exclude_axes=0`` keeps labels from
+    growing into other frames. This limits only the growth: cells that
+    meet across frames still count as neighbors and get different colors.
 
     ``p`` selects the Voronoi expand metric:
         p=1: Saito-Toriwaki separable sweep (Manhattan)
@@ -198,6 +209,7 @@ def label(lab, n=4, conn=1, max_depth=30, expand=True,
             min_contact=int(min_contact), expand_mode=str(expand_mode),
             soft_extra_edges=soft_extra_edges, soft_conn=int(soft_conn),
             soft_radius=int(soft_radius), clean_mask=bool(clean_mask),
+            expand_axes=expand_axes, expand_exclude_axes=expand_exclude_axes,
             capture_stages=bool(verbose), _prepared=_prepared)
         if _prepared is not None:
             return _prepared

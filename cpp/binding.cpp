@@ -128,6 +128,26 @@ struct Ints {
     }
 };
 
+// None, one axis number, or a sequence of them.
+AxisChoice::List axis_list(const py::object& obj, const char* name) {
+    AxisChoice::List list;
+    if (obj.is_none()) return list;
+    list.given = true;
+    const auto add = [&](py::handle value) {
+        // Clips a huge number, which the engine then finds out of range.
+        const py::ssize_t axis = PyNumber_AsSsize_t(value.ptr(), nullptr);
+        const bool whole = !(axis == -1 && PyErr_Occurred());
+        PyErr_Clear();
+        if (whole) list.axes.push_back(axis);
+        return whole;
+    };
+    if (add(obj)) return list;
+    const auto refuse = [&] { throw py::type_error(std::string(name) + " must be an int or a sequence of ints"); };
+    if (!py::isinstance<py::iterable>(obj)) refuse();
+    for (py::handle item : obj) if (!add(item)) refuse();
+    return list;
+}
+
 using Doubles = py::array_t<double, py::array::c_style | py::array::forcecast>;
 
 Doubles palette_array(const py::object& obj, int n_colors) {
@@ -316,27 +336,33 @@ PYBIND11_MODULE(_impl, m) {
              "max_iters"_a, "remove_thin"_a,
              "The public delete_spurs: picks the mask or the label rule. Returns a\n"
              "bool array for a mask and (labels, n_removed) for a label image.")
-        .def("expand_labels", [](ExpandEngine& e, const py::object& labels, int p, bool wrap, const std::string& mode) {
+        .def("expand_labels", [](ExpandEngine& e, const py::object& labels, int p, bool wrap, const std::string& mode,
+                                 const py::object& axes, const py::object& exclude_axes) {
                  Input in(labels, "expand_labels");
+                 const AxisChoice choice{axis_list(axes, "axes"), axis_list(exclude_axes, "exclude_axes")};
                  const bool clean = is_clean_mode(mode);
                  auto out = array_like<int32_t>(in.view.shape);
                  int32_t* dst = out.mutable_data();
-                 { py::gil_scoped_release nogil; e.expand_labels(in.view, dst, p, wrap, clean); }
+                 { py::gil_scoped_release nogil; e.expand_labels(in.view, dst, p, wrap, clean, choice); }
                  return out;
              }, "labels"_a, "p"_a = 2, "wrap"_a = false, "mode"_a = "standard",
+             "axes"_a = py::none(), "exclude_axes"_a = py::none(),
              "Voronoi label expansion under the L_p metric: p=1 (Manhattan,\n"
              "Saito-Toriwaki sweep) or p=2 (Euclidean, Felzenszwalb envelope).\n"
              "wrap=True makes the expansion toroidal. mode='clean' adds sticky\n"
-             "bridge and stub barriers.")
-        .def("expand_labels_with_dist", [](ExpandEngine& e, const py::object& labels, int p, bool wrap) {
+             "bridge and stub barriers. axes or exclude_axes limits growth to\n"
+             "some axes: each slice along the others is expanded on its own.")
+        .def("expand_labels_with_dist", [](ExpandEngine& e, const py::object& labels, int p, bool wrap,
+                                           const py::object& axes, const py::object& exclude_axes) {
                  Input in(labels, "expand_labels_with_dist");
+                 const AxisChoice choice{axis_list(axes, "axes"), axis_list(exclude_axes, "exclude_axes")};
                  auto out = array_like<int32_t>(in.view.shape);
                  auto dist = array_like<double>(in.view.shape);
                  int32_t* out_ptr = out.mutable_data();
                  double* dist_ptr = dist.mutable_data();
-                 { py::gil_scoped_release nogil; e.expand_labels_with_dist(in.view, out_ptr, dist_ptr, p, wrap); }
+                 { py::gil_scoped_release nogil; e.expand_labels_with_dist(in.view, out_ptr, dist_ptr, p, wrap, choice); }
                  return py::make_tuple(out, dist);
-             }, "labels"_a, "p"_a = 2, "wrap"_a = false,
+             }, "labels"_a, "p"_a = 2, "wrap"_a = false, "axes"_a = py::none(), "exclude_axes"_a = py::none(),
              "As expand_labels, and the distance to the nearest label pixel:\n"
              "Euclidean for p=2, L1 for p=1. Returns (int32, float64) arrays.")
         .def("per_class_min_edt", [](ExpandEngine& e, const py::object& labels, const py::object& class_of, int n_classes,
@@ -423,7 +449,8 @@ PYBIND11_MODULE(_impl, m) {
                          const py::object& de_table, const py::object& weight_mode, const py::object& extra_edges,
                          int connect_radius, int despur_iters, bool despur_remove_thin, int min_contact,
                          const std::string& expand_mode, const py::object& soft_extra_edges, int soft_conn,
-                         int soft_radius, bool clean_mask, PreparedRaster* prepared, bool retain_layout) {
+                         int soft_radius, bool clean_mask, const py::object& expand_axes,
+                         const py::object& expand_exclude_axes, PreparedRaster* prepared, bool retain_layout) {
                  validate_coloring_budget(n_colors, max_depth);
                  Input in(mask, "label");
                  const Edges extra(extra_edges, "extra_edges", "(E, 2) int array of 1-indexed cell-pair constraints");
@@ -433,6 +460,7 @@ PYBIND11_MODULE(_impl, m) {
                  o.n_colors = n_colors; o.max_depth = max_depth; o.rand_period = rand_period;
                  o.conn = conn; o.p = p; o.capture_stages = capture_stages;
                  o.format_input = format_input; o.expand = expand; o.expand_mode = expand_mode;
+                 o.expand_axes = {axis_list(expand_axes, "expand_axes"), axis_list(expand_exclude_axes, "expand_exclude_axes")};
                  o.color_mode = color_mode; o.wrap = wrap; o.first_seen = first_seen;
                  o.weight_objective = objective(weight_objective); o.weight_mode = reducer(weight_mode);
                  o.de_table = de_table.is_none() ? nullptr : palette.data();
@@ -456,6 +484,7 @@ PYBIND11_MODULE(_impl, m) {
              "despur_iters"_a = d.despur_iters, "despur_remove_thin"_a = d.despur_remove_thin,
              "min_contact"_a = d.min_contact, "expand_mode"_a = d.expand_mode, "soft_extra_edges"_a = py::none(),
              "soft_conn"_a = d.soft_conn, "soft_radius"_a = d.soft_radius, "clean_mask"_a = d.clean_mask,
+             "expand_axes"_a = py::none(), "expand_exclude_axes"_a = py::none(),
              "_prepared"_a = nullptr, "_retain_layout"_a = d.retain_layout,
              "Color a label image. See ncolor.label for the options and\n"
              "LabelOptions in engine.hpp for the ones only used here. ``out`` is\n"

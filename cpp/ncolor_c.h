@@ -154,10 +154,18 @@ NCOLOR_API int ncolor_color_contacts(ncolor_engine* e, const int32_t* labels, in
 NCOLOR_API int ncolor_format_labels(ncolor_engine* e, const void* labels, int dtype, int ndim, const int64_t* shape,
                                     const ncolor_options* o, int32_t* out);
 
-/* Grow labels over the background. Options: "p", "wrap", and "mode". */
+/*
+ * Grow labels over the background. Options: "p", "wrap", "mode", and one of
+ * "axes" and "exclude_axes". Those take one axis number or an array of them,
+ * negative ones counting from the last axis, and name the axes to grow along
+ * or to leave out. Each slice along the axes left out is expanded on its own,
+ * and one without labels stays 0. For ncolor_label and ncolor_prepare they are
+ * "expand_axes" and "expand_exclude_axes", and limit only the growth: cells
+ * that meet along any axis are still neighbors.
+ */
 NCOLOR_API int ncolor_expand_labels(ncolor_engine* e, const void* labels, int dtype, int ndim, const int64_t* shape,
                                     const ncolor_options* o, int32_t* out);
-/* The same, with each pixel's distance to its label. Options: "p" and "wrap". */
+/* The same, with each pixel's distance to its label. No option "mode". */
 NCOLOR_API int ncolor_expand_with_distance(ncolor_engine* e, const void* labels, int dtype, int ndim,
                                            const int64_t* shape, const ncolor_options* o, int32_t* out, double* distance);
 

@@ -66,7 +66,8 @@ def prepare_labels(lab, *, conn=1, expand=True, format_input=True,
                    p=2, wrap=False, first_seen=False, weight_objective=0,
                    weight_mode='min', extra_edges=None, connect_radius=1,
                    min_contact=1, expand_mode='clean', soft_extra_edges=None,
-                   soft_conn=2, soft_radius=2, clean_mask=False, _engine=None):
+                   soft_conn=2, soft_radius=2, clean_mask=False, expand_axes=None,
+                   expand_exclude_axes=None, _engine=None):
     """Prepare an owned snapshot for repeated raster coloring.
 
     All options have the same meaning as in :func:`label`. Preparation
@@ -90,5 +91,6 @@ def prepare_labels(lab, *, conn=1, expand=True, format_input=True,
           connect_radius=connect_radius, min_contact=min_contact,
           expand_mode=expand_mode, soft_extra_edges=soft_extra_edges,
           soft_conn=soft_conn, soft_radius=soft_radius, clean_mask=clean_mask,
+          expand_axes=expand_axes, expand_exclude_axes=expand_exclude_axes,
           _engine=_engine, _prepared=data)
     return PreparedLabels(data)

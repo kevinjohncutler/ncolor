@@ -7,6 +7,16 @@ and versions follow [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Labels can grow along some axes only. `expand_labels` takes `axes`, the
+  axes to grow along, or `exclude_axes`, the axes to leave out. In `label`
+  and `prepare_labels` they are `expand_axes` and `expand_exclude_axes`.
+  With `expand_exclude_axes=0`, the labels of a movie grow within each
+  frame and never into another one, while cells that meet across frames
+  still count as neighbors. The C and JavaScript interfaces have the same
+  options.
+
 ### Fixed
 
 - The same graph gets the same coloring however busy or slow the machine

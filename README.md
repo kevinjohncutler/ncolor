@@ -26,7 +26,7 @@ labels = ncolor.format_labels(masks, clean=True)      # + split disjoint pieces,
 ncolor.release_buffers()                              # free the scratch kept between calls (optional)
 ```
 
-Expand-labels is on by default (so that close-but-not-touching cells tend to be assigned distinct colors). Pass `expand=False` for 3D inputs where cells can over-expand. Thanks to Ryan Peters ([@ryanirl](https://github.com/ryanirl)) for the original suggestion.
+Expand-labels is on by default (so that close-but-not-touching cells tend to be assigned distinct colors). Pass `expand=False` for 3D inputs where cells can over-expand. For a movie or an anisotropic stack, `expand_exclude_axes=0` grows labels within each frame but never from one frame into another, and `expand_axes=(1, 2)` says the same for a 3D array. Thanks to Ryan Peters ([@ryanirl](https://github.com/ryanirl)) for the original suggestion.
 
 Threading needs nothing special. A lone call uses every core; calls that overlap are handed narrower engines whose threads add up to about one machine, so several images color at once:
 

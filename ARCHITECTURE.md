@@ -92,6 +92,7 @@ does. `cpp/example_standalone.cpp` runs the pipeline from plain C++; see
 | file | role |
 |---|---|
 | `expand.hpp`, `expand_lp.hpp`, `chamfer.hpp` | ND Lp Voronoi expand (Saito-Toriwaki L1 + Felzenszwalb L2) |
+| `axes.hpp` | Expansion along chosen axes: the other axes are folded into one leading axis that no sweep visits |
 | `expand_clean.hpp` | Antipodal-bridge test + despur cascade fused with expand (the default `"clean"` mode) |
 | `connect.hpp` | `find_pairs` adjacency scan (dual-emit hard + soft) |
 | `cc_label.hpp` | Connected-components labeling (drop-in for `skimage.measure.label`) |

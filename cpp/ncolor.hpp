@@ -26,6 +26,7 @@
 #include "cc_label.hpp"
 #include "format_labels.hpp"
 #include "expand.hpp"
+#include "axes.hpp"
 #include "expand_lp.hpp"
 #include "chamfer.hpp"
 #include "expand_clean.hpp"
