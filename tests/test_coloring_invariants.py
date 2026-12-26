@@ -103,8 +103,8 @@ def test_soft_pass_terminates_on_a_single_color_palette():
     """Regression: an empty hard graph plus soft edges used to hang.
 
     Two cells that touch only diagonally have no ``conn=1`` adjacency,
-    so with ``expand=False`` the hard graph has no edges at all and the
-    coloring is a one-color palette. The auto-built soft graph is *not*
+    so with ``expand=False`` the hard graph has no edges at all and
+    ``n=1`` is enough for it. The auto-built soft graph is *not*
     empty (the diagonal pair lands in the conn=2 / radius=2 kernel), and
     the soft search's restart loop drew "a color other than the current
     one" by rejection sampling, which never terminates when there is
@@ -113,6 +113,8 @@ def test_soft_pass_terminates_on_a_single_color_palette():
     img = np.zeros((6, 6), dtype=np.int32)
     img[1:3, 1:3] = 1
     img[3:5, 3:5] = 2
-    out, n = ncolor.label(img, expand=False, return_n=True)
+    out, n = ncolor.label(img, n=1, expand=False, return_n=True)
     assert n == 1
     assert set(np.unique(out).tolist()) == {0, 1}
+    # With more colors allowed, the two that meet at a corner differ.
+    assert ncolor.label(img, expand=False, return_n=True)[1] == 2

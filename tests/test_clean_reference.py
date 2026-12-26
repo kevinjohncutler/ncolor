@@ -18,6 +18,7 @@ def _clean_reference(image, p, wrap):
     labels = image.copy()
     dist = np.where(labels, 0, 2**29).astype(np.int64)
     barrier = np.zeros(shape, bool)
+    given = labels != 0  # pixels of the input are never removed
     for ax in reversed(range(image.ndim)):
         for fixed in np.ndindex(shape[:ax] + shape[ax + 1:]):
             sel = fixed[:ax] + (slice(None),) + fixed[ax:]
@@ -75,7 +76,7 @@ def _clean_reference(image, p, wrap):
         initial = []
         for pos in np.ndindex(shape):
             value = labels[pos]
-            if not value:
+            if not value or given[pos]:
                 continue
             same = []
             for offset in offsets:
@@ -98,7 +99,7 @@ def _clean_reference(image, p, wrap):
                 q = neighbor(pos, offset)
                 if q is not None and labels[q] == value:
                     degree[q] -= 1
-                    if degree[q] <= 1:
+                    if degree[q] <= 1 and not given[q]:
                         queue.append((q, value))
                         labels[q], barrier[q] = 0, True
     return labels

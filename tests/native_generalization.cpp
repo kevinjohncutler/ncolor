@@ -525,6 +525,42 @@ static void check_search_coloring() {
     assert(!has_conflict_csr(ip.data(), ix.data(), 6, colors.data()));
 }
 
+static void check_corner_colors() {
+    // A grid of cells: those that share a side are hard neighbors, those that
+    // meet at a corner soft ones. Four colors keep all of them apart.
+    ForkJoinPool pool(4);
+    for (int32_t side : {2, 20, 100}) {
+        const int32_t n = side * side;
+        std::vector<int32_t> hard_a, hard_b, soft_a, soft_b, ip, ix, sp, sx;
+        for (int32_t y = 0; y < side; ++y) for (int32_t x = 0; x < side; ++x) {
+            const int32_t u = y * side + x;
+            if (x + 1 < side) { hard_a.push_back(u); hard_b.push_back(u + 1); }
+            if (y + 1 < side) { hard_a.push_back(u); hard_b.push_back(u + side); }
+            if (y + 1 == side) continue;
+            if (x + 1 < side) { soft_a.push_back(u); soft_b.push_back(u + side + 1); }
+            if (x > 0) { soft_a.push_back(u); soft_b.push_back(u + side - 1); }
+        }
+        build_csr_from_pairs(hard_a.data(), hard_b.data(), n, static_cast<int32_t>(hard_a.size()), ip, ix);
+        build_csr_from_pairs(soft_a.data(), soft_b.data(), n, static_cast<int32_t>(soft_a.size()), sp, sx);
+        const std::vector<float> weights(sx.size(), 1.0f);
+        std::vector<uint8_t> colors(static_cast<size_t>(n));
+        for (int32_t u = 0; u < n; ++u) colors[u] = static_cast<uint8_t>(1 + (u / side + u % side) % 2);
+        const std::vector<uint8_t> two = colors;
+        // Two colors cannot do it, and then the valid coloring at hand stays.
+        assert(settle_soft_edges(colors, n, ip, ix, sp, sx, weights, 2, pool) == static_cast<double>(soft_a.size()));
+        assert(colors == two);
+        assert(settle_soft_edges(colors, n, ip, ix, sp, sx, weights, 4, pool) == 0.0);
+        assert(!has_conflict_csr(ip.data(), ix.data(), n, colors.data()));
+        assert(!has_conflict_csr(sp.data(), sx.data(), n, colors.data()));
+        // The soft edges may come in any order.
+        std::vector<int32_t> other = sx;
+        for (int32_t u = 0; u < n; ++u) std::reverse(other.begin() + sp[u], other.begin() + sp[u + 1]);
+        std::vector<uint8_t> again = two;
+        settle_soft_edges(again, n, ip, ix, sp, other, weights, 4, pool);
+        assert(again == colors);
+    }
+}
+
 static void check_feature_transfers() {
     ForkJoinPool pool(4);
     const std::vector<int64_t> shape{13, 17, 19};
@@ -965,6 +1001,7 @@ int main() {
     check_pool_exception_recovery();
     check_evict_search();
     check_search_coloring();
+    check_corner_colors();
     check_work_budget();
     check_fast_spurs();
     check_thin_spur_allocations();

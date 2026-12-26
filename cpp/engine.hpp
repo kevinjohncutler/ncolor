@@ -1180,10 +1180,8 @@ public:
                 prepared.indptr, prepared.indices, prepared.src, prepared.dst,
                 colors_, last_n_conflicts_, pool_->pool);
             if (!prepared.soft_indices.empty()) {
-                n_soft_violations_last_ = soft_local_search(colors_.data(), N,
-                    prepared.indptr.data(), prepared.indices.data(),
-                    prepared.soft_indptr.data(), prepared.soft_indices.data(),
-                    prepared.soft_weights.data(), used);
+                n_soft_violations_last_ = settle_soft_edges(colors_, N, prepared.indptr, prepared.indices,
+                    prepared.soft_indptr, prepared.soft_indices, prepared.soft_weights, std::max(used, n_colors), pool_->pool);
                 used = densify_colors(colors_, N);
             }
         }
@@ -1344,12 +1342,7 @@ private:
                     compute_triangle_weights(
                         N, soft_indptr_.data(), soft_indices_.data(),
                         soft_weights_);
-                    n_soft_violations_last_ = soft_local_search(
-                        colors_.data(), N,
-                        indptr_.data(), indices_.data(),
-                        soft_indptr_.data(), soft_indices_.data(),
-                        soft_weights_.data(),
-                        kept ? std::max(n_used, n_colors) : n_used);
+                    n_soft_violations_last_ = settle_soft_(N, n_used, n_colors, kept);
                     n_used = kept ? palette_size_(N) : densify_colors(colors_, N);
                 }
                 stage("soft_search");
@@ -1359,6 +1352,16 @@ private:
             for (int32_t i = 0; i < N; ++i) lut_[i + 1] = colors_[i];
         }
         return n_used;
+    }
+
+    // Improve colors_ on the soft graph, with all the colors asked for. Kept
+    // colors only move where that helps at once, so they never start over.
+    double settle_soft_(int32_t N, int n_used, int n_colors, bool kept) {
+        const int k = std::max(n_used, n_colors);
+        if (kept) return soft_local_search(colors_.data(), N, indptr_.data(), indices_.data(),
+                                           soft_indptr_.data(), soft_indices_.data(), soft_weights_.data(), k);
+        return settle_soft_edges(colors_, N, indptr_, indices_, soft_indptr_, soft_indices_, soft_weights_,
+                                 k, pool_->pool);
     }
 
     // Fill colors_ from ``previous`` and repair it. False if that failed.
@@ -1985,12 +1988,7 @@ private:
                     N, soft_indptr_.data(), soft_indices_.data(),
                     soft_weights_);
                 stage("soft_weights");
-                if (!prepared) n_soft_violations_last_ = soft_local_search(
-                    colors_.data(), N,
-                    indptr_.data(), indices_.data(),
-                    soft_indptr_.data(), soft_indices_.data(),
-                    soft_weights_.data(),
-                    kept ? std::max(n_used, n_colors) : n_used);
+                if (!prepared) n_soft_violations_last_ = settle_soft_(N, n_used, n_colors, kept);
                 stage("soft_search");
                 // The soft search may have vacated a color; keep the
                 // reported count and the pixel values in step. Kept colors

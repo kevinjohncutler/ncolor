@@ -125,15 +125,16 @@ def test_despur_many_singleton_axes(remove_thin):
 
 
 @pytest.mark.parametrize('format_input', [False, True])
-def test_cleaned_away_cells_keep_valid_colors(format_input):
+def test_one_pixel_cells_survive_cleanup(format_input):
     engine = ncolor.Engine(n_threads=1)
-    # No background to expand into, and every label is a cleanup stub.
+    # No background to expand into, and every label is one pixel. Clean-up
+    # only takes away what expansion added, so all of them stay.
     image = np.array([[1, 2], [3, 4]], np.int32)
-    assert not np.any(ncolor.expand_labels(image, mode='clean'))
+    np.testing.assert_array_equal(ncolor.expand_labels(image, mode='clean'), image)
     for _ in range(2):
         out, n = engine.label(image, return_n=True, format_input=format_input)
         assert np.all(out > 0)
-        assert n == len(np.unique(out))
+        assert n == len(np.unique(out)) == 4
         lut, lut_n = engine.label(image, return_lut=True, return_n=True,
                                   format_input=format_input)
         assert lut_n == n
@@ -155,15 +156,12 @@ def test_clean_wrap_changes_voronoi_assignment(p):
 
 
 @pytest.mark.parametrize('p', [1, 2])
-def test_periodic_cleanup_preserves_seam_connected_block(p):
-    # One 3x3 block straddling both periodic seams. Clipped cleanup
-    # removes its isolated corner and edge stubs; periodic cleanup keeps it.
+def test_cleanup_keeps_a_block_across_the_seams(p):
+    # One 3x3 block straddling both periodic seams, in one-pixel cells.
     image = np.arange(1, 50, dtype=np.int32).reshape(7, 7)
     image[np.ix_([6, 0, 1], [6, 0, 1])] = 50
-    clean = ncolor.expand_labels(image, mode='clean', p=p, wrap=True)
-    np.testing.assert_array_equal(clean == 50, image == 50)
-    bounded = ncolor.expand_labels(image, mode='clean', p=p)
-    assert bounded[6, 6] == 0
+    for wrap in (False, True):
+        np.testing.assert_array_equal(ncolor.expand_labels(image, mode='clean', p=p, wrap=wrap), image)
 
 
 @pytest.mark.parametrize('p', [1, 2])

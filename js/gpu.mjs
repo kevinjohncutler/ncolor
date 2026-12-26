@@ -111,7 +111,7 @@ fn offset(row: u32, x: u32) -> i32 {
   }
 }
 
-// ---- Clear bridges and stubs one pixel wide ----
+// ---- Clear bridges and stubs one pixel wide, but no pixel of the input ----
 
 fn grown(x: i32, y: i32) -> u32 {
   if (x < 0 || y < 0 || x >= i32(image.width) || y >= i32(image.height)) { return 0u; }
@@ -125,7 +125,7 @@ fn grown(x: i32, y: i32) -> u32 {
   let x = i32(id.x);
   let y = i32(id.y);
   var keep = label != 0u;
-  if (keep && image.width > 1u && image.height > 1u) {
+  if (keep && labels[at] == 0u && image.width > 1u && image.height > 1u) {
     let across = u32(grown(x - 1, y) == label) + u32(grown(x + 1, y) == label);
     let down = u32(grown(x, y - 1) == label) + u32(grown(x, y + 1) == label);
     if (across + down < 2u) { keep = false; }
@@ -150,6 +150,7 @@ fn grown(x: i32, y: i32) -> u32 {
   if (label == 0u) { return; }
   loop {
     let at = y * width + x;
+    if (labels[at] != 0u) { return; }
     var neighbors = 0u;
     var next = vec2(x, y);
     if (x > 0u && atomicLoad(&peeling[at - 1u]) == label) { neighbors++; next = vec2(x - 1u, y); }
@@ -325,7 +326,7 @@ class GpuLabeler {
     if (this.#groups?.labels === labels) return this.#groups;
     const b = this.#buffers;
     const all = [b.setup, labels, b.expanded, b.filled, b.expanded, b.expanded, b.table, b.pairs, b.counts, b.present];
-    const uses = { rows: [0, 1, 2, 8, 9], columns: [0, 1, 2, 3], bridges: [0, 3, 4], peel: [0, 5, 8],
+    const uses = { rows: [0, 1, 2, 8, 9], columns: [0, 1, 2, 3], bridges: [0, 1, 3, 4], peel: [0, 1, 5, 8],
                    contacts: [0, 4, 6, 8], list: [0, 4, 6, 7, 8] };
     this.#groups = { labels };
     for (const [name, bindings] of Object.entries(uses))

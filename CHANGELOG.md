@@ -25,6 +25,10 @@ and versions follow [semantic versioning](https://semver.org/).
   ones that each added a color when they failed. Dense 3D images typically
   take 7 or 8 colors instead of 9, and large 2D images of tightly packed
   cells reach 4 more often. Many images get different colors than before.
+- Where four cells meet at a point, `label` looks for a coloring in which
+  all four differ, without using more colors for it than `n` or than the
+  cells that touch need. A regular grid of cells now gets a pattern of four
+  colors with no two alike at a corner.
 - `max_depth` is now either 1, which allows no more colors than `n` or a
   clique needs, or anything larger, which allows as many as necessary.
 - In C++, `pick_coloring` lost the arguments it no longer uses, and `hea.hpp`,
@@ -32,6 +36,12 @@ and versions follow [semantic versioning](https://semver.org/).
 
 ### Fixed
 
+- Cells that touch no longer share a color where they are very thin. The
+  clean-up after expansion also removed one-pixel-wide parts of the cells
+  themselves, so `label` could miss that two cells touch, give both one
+  color, and still report 0 conflicts. A grid of one-pixel cells came back
+  in a single color. Clean-up now only removes pixels that expansion added,
+  in `expand_labels` as well. Some images need one color more as a result.
 - The same graph gets the same coloring however busy or slow the machine
   is. The coloring searches used to stop after a fixed time, so with little
   processor time a hard graph could come back with another valid coloring,

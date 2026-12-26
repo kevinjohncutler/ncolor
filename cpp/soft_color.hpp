@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "intrinsics.hpp"
+#include "picker.hpp"
 
 namespace ncolor_cpp {
 
@@ -648,6 +649,53 @@ inline void build_soft_csr(
         indices[pa] = b; weights[pa] = w;
         indices[pb] = a; weights[pb] = w;
     }
+}
+
+// Settle the soft edges of a valid hard coloring. Corners come first: where
+// four cells meet at a point, the two that face each other across it share both
+// others as hard neighbors. If such a pair has one color, look for a coloring
+// in which none do, as if they were hard edges. With this many colors there may
+// be none, or none that is quick to find; then the coloring stays as it was.
+// soft_local_search improves the rest, without giving up what was found.
+// Returns the number of soft edges left with one color at both ends.
+inline double settle_soft_edges(
+    std::vector<uint8_t>& colors, int32_t N,
+    const std::vector<int32_t>& hard_indptr, const std::vector<int32_t>& hard_indices,
+    const std::vector<int32_t>& soft_indptr, const std::vector<int32_t>& soft_indices,
+    const std::vector<float>& soft_weights, int n_colors, ForkJoinPool& pool)
+{
+    // The hard graph with the corner pairs added, neighbors in ascending order:
+    // the search follows it, and the soft edges come in any order.
+    std::vector<int32_t> ip{0}, ix, mark(static_cast<size_t>(N), -1);
+    ip.reserve(static_cast<size_t>(N) + 1);
+    ix.reserve(hard_indices.size() + soft_indices.size());
+    bool clash = false;
+    for (int32_t u = 0; u < N; ++u) {
+        for (int32_t j = hard_indptr[u]; j < hard_indptr[u + 1]; ++j) {
+            mark[hard_indices[j]] = u;
+            ix.push_back(hard_indices[j]);
+        }
+        for (int32_t j = soft_indptr[u]; j < soft_indptr[u + 1]; ++j) {
+            const int32_t v = soft_indices[j];
+            int shared = 0;
+            for (int32_t i = hard_indptr[v]; i < hard_indptr[v + 1] && shared < 2; ++i)
+                shared += mark[hard_indices[i]] == u;
+            if (shared < 2) continue;
+            ix.push_back(v);
+            clash |= colors[u] == colors[v];
+        }
+        std::sort(ix.begin() + ip.back(), ix.end());
+        ip.push_back(static_cast<int32_t>(ix.size()));
+    }
+
+    bool apart = !clash;
+    if (clash) {
+        const SmallestLast last(ip.data(), ix.data(), N);
+        const int64_t work = 2 * WORK_PER_MS + int64_t{500} * N;
+        apart = search_coloring(ip.data(), ix.data(), N, n_colors, last, work, pool, N >= 500, colors);
+    }
+    return soft_local_search(colors.data(), N, (apart ? ip : hard_indptr).data(), (apart ? ix : hard_indices).data(),
+                             soft_indptr.data(), soft_indices.data(), soft_weights.data(), n_colors);
 }
 
 }  // namespace ncolor_cpp

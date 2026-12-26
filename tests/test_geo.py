@@ -157,8 +157,10 @@ def test_soft_edges_with_no_hard_edges_terminate():
     """Regression: a 1-color palette used to hang the soft search."""
     polys = [box(0, 0, 1, 1), box(1, 1, 2, 2)]       # one point of contact
     assert len(geo.connect(polys)) == 0
-    colors, n = geo.label(polys, return_n=True)
+    colors, n = geo.label(polys, n=1, return_n=True)
     assert n == 1 and colors.tolist() == [1, 1]
+    # With more colors allowed, the two that meet at a corner differ.
+    assert geo.label(polys, return_n=True)[1] == 2
 
 
 def test_empty_and_single_inputs():

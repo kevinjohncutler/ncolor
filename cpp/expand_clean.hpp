@@ -2,6 +2,10 @@
 // swept subspace of at least two active axes, classify thin bridges and
 // stubs, then peel back their face-neighbor tails. Later sweeps preserve
 // removed pixels as background. Both sweeps and cleanup can be periodic.
+//
+// Only pixels that the expansion added are removed. Those of the input, at
+// distance 0, stay however thin a cell is, so cells that touch in the input
+// always count as neighbors.
 
 #ifndef NCOLOR_EXPAND_CLEAN_HPP
 #define NCOLOR_EXPAND_CLEAN_HPP
@@ -313,7 +317,7 @@ inline int64_t bridge_check_subspace_nd(
             auto end_pixel = [&](int64_t x) {
                 const int64_t i = base + x;
                 const int32_t A = labels[i];
-                if (A == 0) return;
+                if (A == 0 || dist[i] == 0) return;
                 auto in_range = [&](int d) {
                     if (wrap) return true;
                     const int o = co_flat[d * k + (k - 1)];
@@ -363,6 +367,7 @@ inline int64_t bridge_check_subspace_nd(
                     for_each_flag(cnt, (size_t)n, [&](size_t x) {
                         const int32_t A = cur[x];
                         const int64_t i = base + x0 + (int64_t)x;
+                        if (dist[i] == 0) return;
                         if (count[x] <= 1) {
                             out.emplace_back(i, A);
                             return;
@@ -508,7 +513,7 @@ inline int64_t bridge_check_subspace_nd(
         for (int f = 0; f < n_face_disps; ++f) {
             const int64_t j_idx = face_neighbor(i, coords_sub, f);
             if (j_idx < 0) continue;
-            if (labels[j_idx] != old_lab) continue;
+            if (labels[j_idx] != old_lab || dist[j_idx] == 0) continue;
             uint8_t fc = nbr_count[(size_t)j_idx];
             if (fc == QUEUED) continue;
             if (fc == SATURATED) {
@@ -822,8 +827,8 @@ inline void l2_sweep_axis_barrier(int32_t* h_lbl, int32_t* h_dist,
 //
 // p: 1 = L1 (Saito-Toriwaki), 2 = L2 (Felzenszwalb). Default 2.
 // keep_distances=false skips the last distance transpose where possible.
-// Final cleanup reads labels and only writes barrier marks into distances;
-// it does not need the final distances when there is no subsequent sweep.
+// Final cleanup only needs to know which distances are 0, and those of the
+// sweep before the last, which are then still there, are 0 at the same pixels.
 // final_shape requests the same retained-layout contract as expand.hpp for
 // narrow L2 transforms. Final cleanup runs in that layout before returning.
 // Axes before ``first_axis`` are neither swept nor part of any cleanup

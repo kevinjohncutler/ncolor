@@ -93,7 +93,7 @@ does. `cpp/example_standalone.cpp` runs the pipeline from plain C++; see
 |---|---|
 | `expand.hpp`, `expand_lp.hpp`, `chamfer.hpp` | ND Lp Voronoi expand (Saito-Toriwaki L1 + Felzenszwalb L2) |
 | `axes.hpp` | Expansion along chosen axes: the other axes are folded into one leading axis that no sweep visits |
-| `expand_clean.hpp` | Antipodal-bridge test + despur cascade fused with expand (the default `"clean"` mode) |
+| `expand_clean.hpp` | Antipodal-bridge test + despur cascade fused with expand (the default `"clean"` mode); only removes pixels that expansion added |
 | `connect.hpp` | `find_pairs` adjacency scan (dual-emit hard + soft) |
 | `cc_label.hpp` | Connected-components labeling (drop-in for `skimage.measure.label`) |
 | `format_labels.hpp` | Compact non-sequential labels to `1..N`; range-checked parallel casts from bool, any integer width and float |
@@ -102,7 +102,7 @@ does. `cpp/example_standalone.cpp` runs the pipeline from plain C++; see
 | `evict.hpp` | The search itself: color the most constrained vertex next and, when every color is taken, evict the neighbors that cost least |
 | `clique_lb.hpp`, `work_budget.hpp` | Clique lower bound on the number of colors; the work limit every search charges to |
 | `kempe_sa.hpp` | Separately exposed Kempe-chain simulated annealing refinement |
-| `soft_color.hpp` | Soft-edge local search (ILS + triangle weights) |
+| `soft_color.hpp` | Corners first (four cells at a point get four colors if possible), then soft-edge local search (ILS + triangle weights) |
 | `recolor.hpp` | Keeps an earlier coloring on a changed graph: repair, then the smallest Kempe swaps, then a short `evict.hpp` search |
 | `engine.hpp` | `Solver` and `ExpandEngine`, the option structs, and input checks |
 | `ncolor_c.h`, `ncolor_c.cpp` | C interface, also the WebAssembly entry points |
