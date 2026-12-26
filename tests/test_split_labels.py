@@ -158,29 +158,26 @@ def test_same_pieces_at_every_thread_count(shape):
 
 
 def reference(image, wrap):
-    """Pieces by their definition, one label at a time, joined across the seams."""
-    from scipy import ndimage as ndi
-    out, n = image.copy(), int(image.max())
-    box = np.ones((3,) * image.ndim)
-    found = []
-    for value in np.unique(image[image > 0]):
-        mask = image == value
-        pieces, count = ndi.label(mask, box)
-        if wrap:
-            big, _ = ndi.label(np.pad(mask, 1, mode="wrap"), box)
-            tiled = np.pad(pieces, 1, mode="wrap")
-            for _ in range(count):
-                for group in range(1, big.max() + 1):
-                    same = np.unique(tiled[big == group])
-                    for other in same[1:]:
-                        pieces[pieces == other] = same[0]
-                        tiled[tiled == other] = same[0]
-        firsts = sorted(np.flatnonzero(pieces == p)[0] for p in np.unique(pieces[pieces > 0]))
-        found += [(at, pieces == pieces.flat[at]) for at in firsts[1:]]
-    for _, piece in sorted(found, key=lambda f: f[0]):
+    """Pieces by their definition: pixels linked by neighbors with one label."""
+    flat = image.ravel()
+    at = np.arange(image.size)
+    around = np.pad(at.reshape(image.shape), 1, **({"mode": "wrap"} if wrap else {"constant_values": -1}))
+    links = []
+    for step in np.ndindex((3,) * image.ndim):
+        there = around[tuple(slice(d, d + n) for d, n in zip(step, image.shape))].ravel()
+        links.append(np.where((there >= 0) & (flat[there] == flat), there, at))
+    # Every pixel takes the first pixel that any neighbor knows of.
+    first, before = at, None
+    while not np.array_equal(first, before):
+        before = first
+        for there in links:
+            first = np.minimum(first, first[there])
+    out, n = flat.copy(), int(image.max())
+    whole = np.unique(flat, return_index=True)[1]
+    for piece in np.setdiff1d(np.unique(first[flat > 0]), whole):
         n += 1
-        out[piece] = n
-    return out
+        out[first == piece] = n
+    return out.reshape(image.shape)
 
 
 @pytest.mark.parametrize("wrap", [False, True])
