@@ -42,6 +42,9 @@ and versions follow [semantic versioning](https://semver.org/).
   all four differ, without using more colors for it than `n` or than the
   cells that touch need. A regular grid of cells now gets a pattern of four
   colors with no two alike at a corner.
+- Dense 3D images and higher are faster to color, up to 2x with 8 threads. The
+  last step, which keeps cells that nearly touch apart, now remembers what it
+  ruled out until a cell involved changes color.
 - `max_depth` is now either 1, which allows no more colors than `n` or a
   clique needs, or anything larger, which allows as many as necessary.
 - In C++, `pick_coloring` lost the arguments it no longer uses, and `hea.hpp`,

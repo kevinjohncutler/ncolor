@@ -561,6 +561,57 @@ static void check_corner_colors() {
     }
 }
 
+// Remembering which chains were ruled out saves walks and changes nothing else.
+static void check_ruled_out_chains() {
+    std::mt19937 rng(7);
+    int flips = 0;
+    for (int round = 0; round < 60; ++round) {
+        const int32_t n = 20 + static_cast<int32_t>(rng() % 400);
+        const int n_colors = 4 + round % 5;
+        std::vector<int32_t> a[2], b[2], ip, ix, sp, sx;
+        std::vector<uint8_t> colors(static_cast<size_t>(n));
+        for (uint8_t& c : colors) c = static_cast<uint8_t>(1 + rng() % static_cast<uint32_t>(n_colors));
+        std::set<std::pair<int32_t, int32_t>> used;
+        for (int32_t e = 0; e < n * (1 + round % 4); ++e) {
+            int32_t u = static_cast<int32_t>(rng() % static_cast<uint32_t>(n));
+            int32_t v = std::min(n - 1, u + 1 + static_cast<int32_t>(rng() % 24));
+            if (u == v || !used.insert({u, v}).second) continue;
+            const int soft = colors[u] == colors[v] || rng() % 4 == 0;
+            a[soft].push_back(u);
+            b[soft].push_back(v);
+        }
+        build_csr_from_pairs(a[0].data(), b[0].data(), n, static_cast<int32_t>(a[0].size()), ip, ix);
+        build_csr_from_pairs(a[1].data(), b[1].data(), n, static_cast<int32_t>(a[1].size()), sp, sx);
+        const std::vector<float> weights(sx.size(), 1.0f);
+        for (int cap : {4, 64}) {
+            std::vector<uint8_t> plain = colors, fast = colors;
+            std::vector<int32_t> stamps[2], queues[2];
+            int32_t stamp[2] = {0, 0};
+            RuledOutChains ruled_out(n, n_colors, ip.data(), ix.data(), sp.data(), sx.data());
+            const double start = soft_total_penalty(colors.data(), n, sp.data(), sx.data(), weights.data());
+            double left[2] = {start, start};
+            for (int pass = 0; pass < 6; ++pass) {
+                const bool more = kempe_chain_pass(plain.data(), n, ip.data(), ix.data(), sp.data(), sx.data(), weights.data(),
+                                                   n_colors, left[0], stamps[0], queues[0], stamp[0], nullptr, cap);
+                const bool same = kempe_chain_pass(fast.data(), n, ip.data(), ix.data(), sp.data(), sx.data(), weights.data(),
+                                                   n_colors, left[1], stamps[1], queues[1], stamp[1], nullptr, cap, &ruled_out);
+                assert(more == same && plain == fast && left[0] == left[1]);
+                flips += more;
+                // Colors may also change between passes.
+                for (int k = 0; k < 3; ++k) {
+                    const int32_t u = static_cast<int32_t>(rng() % static_cast<uint32_t>(n));
+                    const uint64_t free = ~hard_color_mask64(u, plain.data(), ip.data(), ix.data())
+                        & ((uint64_t{1} << (n_colors + 1)) - 2);
+                    if (free) plain[u] = fast[u] = static_cast<uint8_t>(ctz_u64(free));
+                }
+                left[0] = left[1] = soft_total_penalty(plain.data(), n, sp.data(), sx.data(), weights.data());
+            }
+            assert(!has_conflict_csr(ip.data(), ix.data(), n, fast.data()));
+        }
+    }
+    assert(flips > 100);
+}
+
 static void check_feature_transfers() {
     ForkJoinPool pool(4);
     const std::vector<int64_t> shape{13, 17, 19};
@@ -994,6 +1045,7 @@ int main() {
     check_cast_sign_reduction<int64_t>();
     check_cast_sign_reduction<float>();
     check_cast_sign_reduction<double>();
+    check_ruled_out_chains();
     check_feature_transfers();
     check_retained_feature_layout();
     check_parallel_components();

@@ -16,9 +16,12 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <bitset>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <utility>
 #include <vector>
 
 #include "intrinsics.hpp"
@@ -164,6 +167,66 @@ inline bool single_vertex_pass(
         soft_indptr, soft_indices, soft_weights, n_colors, penalty);
 }
 
+// Remembers which Kempe chains were ruled out, so that each is walked again only
+// if that could end differently. A chain is known by any of its vertices and
+// the partner color, and holds for every vertex the walk saw:
+//   - TOO_LARGE until one of those changes color. They are connected, so the
+//     chain is still too large, whatever happens around them.
+//   - NO_GAIN until one of those or a neighbor of one changes color.
+// A walk that runs into a chain known to be too large can stop there. The
+// soft weights are whole numbers, so the change a flip makes is exact and does
+// not depend on where the walk started.
+class RuledOutChains {
+public:
+    enum Why : uint8_t { OPEN, TOO_LARGE, NO_GAIN };
+
+    RuledOutChains(int32_t N, int n_colors, const int32_t* hard_indptr, const int32_t* hard_indices,
+                   const int32_t* soft_indptr, const int32_t* soft_indices)
+        : colors_(static_cast<size_t>(n_colors) + 1), chain_(static_cast<size_t>(N) * colors_, 0), why_{OPEN},
+          seen_(static_cast<size_t>(N), 0),
+          graphs_{{{hard_indptr, hard_indices}, {soft_indptr, soft_indices}}} {}
+
+    Why why(int32_t v, int partner) const { return why_[static_cast<size_t>(chain_[at_(v) + static_cast<size_t>(partner)])]; }
+
+    // Rule out the chain of colors a and b through these vertices. If the walk
+    // ran into ``known``, which is too large, they become part of that chain.
+    void rule_out(const std::vector<int32_t>& vertices, const uint8_t* colors, uint8_t a, uint8_t b, Why reason, int32_t known = -1) {
+        int32_t chain;
+        if (known >= 0) {
+            chain = chain_[at_(known) + (colors[known] == a ? b : a)];
+        } else {
+            chain = static_cast<int32_t>(why_.size());
+            why_.push_back(reason);
+        }
+        for (int32_t v : vertices) chain_[at_(v) + (colors[v] == a ? b : a)] = chain;
+    }
+
+    // Take in the colors that changed since the last call.
+    void update(const uint8_t* colors) {
+        for (size_t v = 0; v < seen_.size(); ++v) if (seen_[v] != colors[v]) changed(static_cast<int32_t>(v), colors[v]);
+    }
+    void changed(int32_t v, uint8_t color) {
+        seen_[static_cast<size_t>(v)] = color;
+        for (size_t c = 0; c < colors_; ++c) why_[static_cast<size_t>(chain_[at_(v) + c])] = OPEN;
+        for (const auto& graph : graphs_) for (int32_t j = graph.first[v]; j < graph.first[v + 1]; ++j) {
+            const int32_t* chains = chain_.data() + at_(graph.second[j]);
+            for (size_t c = 0; c < colors_; ++c) {
+                Why& reason = why_[static_cast<size_t>(chains[c])];
+                if (reason == NO_GAIN) reason = OPEN;
+            }
+        }
+    }
+
+private:
+    size_t at_(int32_t v) const { return static_cast<size_t>(v) * colors_; }
+
+    size_t colors_;
+    std::vector<int32_t> chain_;        // of each vertex and partner color; 0 for none
+    std::vector<Why> why_;              // of each chain
+    std::vector<uint8_t> seen_;         // the colors this is up to date with
+    std::array<std::pair<const int32_t*, const int32_t*>, 2> graphs_;
+};
+
 // One pass of Kempe-chain swap attempts. For each stuck vertex u (soft
 // penalty > 0 at current color), pick a target color b such that the
 // Kempe chain {cur_c, b} starting at u, when flipped, would reduce the
@@ -188,6 +251,9 @@ inline bool single_vertex_pass(
 // (b) rarely produce net-negative delta because they touch many
 // unrelated soft edges. Capping at ~64 trades a tiny chance of finding
 // a beneficial macro-swap for a large average cost reduction.
+//
+// ``ruled_out`` (optional) carries over from pass to pass, and changes only the
+// time: 83% of the walks on dense 3D tissue would repeat one that hit the cap.
 inline bool kempe_chain_pass(
     uint8_t* colors, int32_t N,
     const int32_t* hard_indptr, const int32_t* hard_indices,
@@ -199,40 +265,13 @@ inline bool kempe_chain_pass(
     std::vector<int32_t>& bfs_queue,
     int32_t& stamp_counter,
     const std::vector<int32_t>* stuck_worklist = nullptr,
-    int max_chain_size = 64)
+    int max_chain_size = 64,
+    RuledOutChains* ruled_out = nullptr)
 {
     if ((int32_t)visited_stamp.size() < N) visited_stamp.assign(N, 0);
     bool improved = false;
 
-    // A {cur_c, b} Kempe chain is a connected component, so every member
-    // reaches the same chain and the same flip delta. The delta is exactly
-    // the same, not merely close: the soft weights are whole numbers, so
-    // the walk order, which sets the order of the sum, cannot change it.
-    // Once a component is rejected (too large, or not improving), its
-    // other members skip that color pair until a flip changes any color.
-    // rejected[v] holds v's rejected partner colors, valid while
-    // rejected_epoch[v] == epoch. In 3D, 85% of chain walks hit the size
-    // cap, and each such component used to be walked again from every
-    // stuck member.
-    const bool track_rejected = n_colors < 64;
-    std::vector<uint64_t> rejected;
-    std::vector<int32_t> rejected_epoch;
-    int32_t epoch = 1;
-    if (track_rejected) {
-        rejected.assign((size_t)N, 0);
-        rejected_epoch.assign((size_t)N, 0);
-    }
-    auto reject_chain = [&](uint8_t cur_c, int b) {
-        if (!track_rejected) return;
-        for (int32_t v : bfs_queue) {
-            const int other = colors[v] == cur_c ? b : cur_c;
-            if (rejected_epoch[v] != epoch) {
-                rejected_epoch[v] = epoch;
-                rejected[v] = 0;
-            }
-            rejected[v] |= uint64_t{1} << other;
-        }
-    };
+    if (ruled_out) ruled_out->update(colors);
 
     const int32_t n_iter = stuck_worklist
         ? (int32_t)stuck_worklist->size() : N;
@@ -245,8 +284,7 @@ inline bool kempe_chain_pass(
         // Try each target color b != cur_c.
         for (int b = 1; b <= n_colors; ++b) {
             if (b == cur_c) continue;
-            if (track_rejected && rejected_epoch[u] == epoch &&
-                ((rejected[u] >> b) & 1)) continue;
+            if (ruled_out && ruled_out->why(u, b) != RuledOutChains::OPEN) continue;
             // BFS the Kempe chain of u in colors {cur_c, b} via hard edges.
             // Mark visited with stamp_counter to avoid clearing.
             ++stamp_counter;
@@ -259,7 +297,8 @@ inline bool kempe_chain_pass(
             bfs_queue.push_back(u);
             visited_stamp[u] = stamp_counter;
             bool chain_too_large = false;
-            for (size_t qi = 0; qi < bfs_queue.size(); ++qi) {
+            int32_t known = -1;     // a vertex of a chain known to be too large
+            for (size_t qi = 0; qi < bfs_queue.size() && known < 0; ++qi) {
                 if ((int)bfs_queue.size() > max_chain_size) {
                     chain_too_large = true; break;
                 }
@@ -274,13 +313,17 @@ inline bool kempe_chain_pass(
                     // the OTHER color in {cur_c, b}.
                     const uint8_t other = (cv == cur_c) ? (uint8_t)b : cur_c;
                     if (cw == other) {
+                        if (ruled_out && ruled_out->why(w, cv) == RuledOutChains::TOO_LARGE) {
+                            known = w;
+                            break;
+                        }
                         visited_stamp[w] = stamp_counter;
                         bfs_queue.push_back(w);
                     }
                 }
             }
-            if (chain_too_large) {  // skip this (cur_c, b) target
-                reject_chain(cur_c, b);
+            if (chain_too_large || known >= 0) {  // skip this (cur_c, b) target
+                if (ruled_out) ruled_out->rule_out(bfs_queue, colors, cur_c, (uint8_t)b, RuledOutChains::TOO_LARGE, known);
                 continue;
             }
 
@@ -322,12 +365,12 @@ inline bool kempe_chain_pass(
                 for (int32_t v : bfs_queue) {
                     colors[v] = (colors[v] == cur_c) ? (uint8_t)b : cur_c;
                 }
+                if (ruled_out) for (int32_t v : bfs_queue) ruled_out->changed(v, colors[v]);
                 penalty += delta;
                 improved = true;
-                ++epoch;
                 break;  // u changed; move on to next u
             }
-            reject_chain(cur_c, b);
+            if (ruled_out) ruled_out->rule_out(bfs_queue, colors, cur_c, (uint8_t)b, RuledOutChains::NO_GAIN);
         }
     }
     return improved;
@@ -449,6 +492,9 @@ inline double soft_local_search(
     int32_t stamp = 0;
     std::vector<int32_t> stuck_worklist;
     stuck_worklist.reserve(64);
+    // One entry per vertex and color, so not for a great many colors.
+    std::unique_ptr<RuledOutChains> ruled_out;
+    if (n_colors < 64) ruled_out.reset(new RuledOutChains(N, n_colors, hard_indptr, hard_indices, soft_indptr, soft_indices));
 
     auto converge = [&](double& pen) {
         for (int pass = 0; pass < max_passes; ++pass) {
@@ -473,7 +519,7 @@ inline double soft_local_search(
                 soft_indptr, soft_indices, soft_weights,
                 n_colors, pen,
                 visited_stamp, bfs_queue, stamp,
-                &stuck_worklist, /*max_chain_size=*/64);
+                &stuck_worklist, /*max_chain_size=*/64, ruled_out.get());
             if (!kempe_improved) break;
         }
     };

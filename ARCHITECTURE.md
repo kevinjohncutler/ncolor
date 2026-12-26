@@ -107,7 +107,7 @@ does. `cpp/example_standalone.cpp` runs the pipeline from plain C++; see
 | `evict.hpp` | The search itself: color the most constrained vertex next and, when every color is taken, evict the neighbors that cost least |
 | `clique_lb.hpp`, `work_budget.hpp` | Clique lower bound on the number of colors; the work limit every search charges to |
 | `kempe_sa.hpp` | Separately exposed Kempe-chain simulated annealing refinement |
-| `soft_color.hpp` | Corners first (four cells at a point get four colors if possible), then soft-edge local search (ILS + triangle weights) |
+| `soft_color.hpp` | Corners first (four cells at a point get four colors if possible), then soft-edge local search (ILS + triangle weights), which remembers the Kempe chains it ruled out |
 | `recolor.hpp` | Keeps an earlier coloring on a changed graph: repair, then the smallest Kempe swaps, then a short `evict.hpp` search |
 | `engine.hpp` | `Solver` and `ExpandEngine`, the option structs, and input checks |
 | `ncolor_c.h`, `ncolor_c.cpp` | C interface, also the WebAssembly entry points |
