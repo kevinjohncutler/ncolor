@@ -41,7 +41,9 @@ def cases():
 
     def label(image, **options):
         colors, n = ncolor.label(image, return_n=True, **options)
-        lut, conflicts = ncolor.label(image, return_lut=True, return_conflicts=True, **options)
+        solver = ncolor.Engine(1)
+        _, conflicts = solver.label(image, return_conflicts=True, **options)
+        lut = solver._solver.get_last_lut()      # of the same call: separate pieces count as cells
         add("label", image, options=options, colors=colors, n=n, lut=lut, nConflicts=conflicts)
 
     flat, small, volume = cells((96, 130), 70, 1), cells((40, 50), 18, 2), cells((18, 22, 26), 40, 3)
@@ -112,6 +114,10 @@ def cases():
         add("connectedComponents", image, options={} if conn is None else {"conn": conn}, labels=labels, n=n)
     labels, n, sources = engine.components_per_label(messy)
     add("connectedComponents", messy, options={"per_label": True}, labels=labels, n=n, sourceLabels=sources)
+
+    for image, options in ((messy, {}), (torus, {"wrap": True}), (torus, {})):
+        pieces, source = ncolor.split_labels(image, **options)
+        add("splitLabels", image, options=options, pieces=pieces, n=len(source) - 1, sourceLabels=source)
 
     for image in (flat, volume):
         props = ncolor.regionprops(image)

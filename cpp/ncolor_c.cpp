@@ -261,6 +261,7 @@ void read_label_options(Options& in, LabelOptions& o) {
     in.read("color_mode", o.color_mode);
     in.read("wrap", o.wrap);
     in.read("first_seen", o.first_seen);
+    in.read("split", o.split);
     in.read("weight_objective", o.weight_objective, parse_weight_objective);
     in.read("weight_mode", o.weight_mode, parse_weight_mode);
     in.read_palette("de_table", o.de_table, o.n_colors);
@@ -527,6 +528,21 @@ int ncolor_connected_components(ncolor_engine* e, const void* pixels, int dtype,
         if (!per_label) return e->tools.connected_components(view, out, conn);
         std::vector<int32_t> sources;
         const int32_t n = e->tools.components_per_label(view, out, conn, sources);
+        e->results["source_labels"] = to_array(sources);
+        return n;
+    });
+}
+
+int ncolor_split_labels(ncolor_engine* e, const void* labels, int dtype, int ndim, const int64_t* shape,
+                        const ncolor_options* options, int32_t* out) {
+    return guarded([&] {
+        e->begin();
+        bool wrap = false;
+        Options in(options, "split_labels");
+        in.read("wrap", wrap);
+        in.finish();
+        std::vector<int64_t> sources;
+        const int32_t n = e->tools.split_labels(image(labels, dtype, ndim, shape), out, wrap, sources);
         e->results["source_labels"] = to_array(sources);
         return n;
     });

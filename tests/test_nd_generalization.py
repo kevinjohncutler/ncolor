@@ -198,7 +198,7 @@ def test_wide_soft_neighborhood_matches_exhaustive_offsets(shape, wrap):
     labels = rng.integers(0, 6, size=shape, dtype=np.int32)
     engine = ncolor.Engine(n_threads=1)
     engine.label(labels, expand=False, format_input=False, wrap=wrap,
-                 soft_conn=2, soft_radius=2)
+                 soft_conn=2, soft_radius=2, split=False)
     hard = _pairs_reference(labels, conn=1, radius=1, wrap=wrap)
     soft = _pairs_reference(labels, conn=2, radius=2, wrap=wrap) - hard
     actual = set(map(tuple, engine._solver.get_last_soft_pairs()))

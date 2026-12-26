@@ -173,17 +173,18 @@ def test_label_a_movie(mode, options):
     lut, used = ncolor.label(image, expand_mode=mode, expand_exclude_axes=0, return_lut=True, return_n=True, **options)
     np.testing.assert_array_equal(lut, want)
     assert used == n
-    colors, conflicts = ncolor.label(image, expand_mode=mode, expand_axes=(1, 2), return_conflicts=True, **options)
+    colors, conflicts = ncolor.label(image, expand_mode=mode, expand_axes=(1, 2), split=False,
+                                     return_conflicts=True, **options)
     np.testing.assert_array_equal(colors, lut[image])
     assert conflicts == 0
     before, after = grown[:-1], grown[1:]
     meet = (before > 0) & (after > 0) & (before != after)
     assert meet.any() and (lut[before] != lut[after])[meet].all()
-    prepared = ncolor.prepare_labels(image, expand_mode=mode, expand_exclude_axes=0, **options)
+    prepared = ncolor.prepare_labels(image, expand_mode=mode, expand_exclude_axes=0, split=False, **options)
     np.testing.assert_array_equal(prepared.color(), colors)
     # With time last the image has to be rearranged on the way in and out.
     np.testing.assert_array_equal(
-        ncolor.label(np.moveaxis(image, 0, -1), expand_mode=mode, expand_exclude_axes=-1, **options),
+        ncolor.label(np.moveaxis(image, 0, -1), expand_mode=mode, expand_exclude_axes=-1, split=False, **options),
         np.moveaxis(colors, 0, -1))
 
 
@@ -206,9 +207,9 @@ def test_spur_removal_stays_in_the_frame(axis, remove_thin):
     clean, = by_slice(grown, [axis], lambda s: ncolor.delete_spurs(
         s, kind="labels", threshold=1, max_iters=2, remove_thin=remove_thin)[:1])
     assert (clean != grown).any()
-    want, n = Solver(2).label(clean, expand=False, format_input=False)
+    want, n = Solver(2).label(clean, expand=False, format_input=False, split=False)
     solver = Solver(2)
     _, used = solver.label(image, expand_mode="standard", despur_iters=2, despur_remove_thin=remove_thin,
-                           expand_exclude_axes=axis)
+                           expand_exclude_axes=axis, split=False)
     assert used == n
     np.testing.assert_array_equal(solver.get_last_lut()[clean], want)

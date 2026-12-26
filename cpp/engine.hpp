@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "ncolor.hpp"
+#include "label_runs.hpp"
 
 namespace ncolor_cpp {
 
@@ -415,6 +416,22 @@ inline int32_t component_labels(const ArrayView& in, int32_t* out, int conn,
         });
     }
     return count;
+}
+
+// The caller's value for each compact label 1..n_labels; entry 0 is background.
+inline std::vector<int64_t> label_values(const ArrayView& source, const int32_t* compact, int32_t n_labels) {
+    std::vector<int64_t> values(static_cast<size_t>(n_labels) + 1, 0);
+    dispatch_dtype("label", source.dtype, [&](auto* tag) {
+        using T = std::remove_pointer_t<decltype(tag)>;
+        const T* src = source.as<T>();
+        int32_t last = 0;
+        for (int64_t i = 0, total = source.size(); i < total; ++i) {
+            if (compact[i] == last) continue;
+            last = compact[i];
+            if (last) values[last] = static_cast<int64_t>(whole_label(src[i]));
+        }
+    });
+    return values;
 }
 
 struct RegionProps {
@@ -802,6 +819,20 @@ public:
         return result;
     }
 
+    // Give each separate piece of a label a number, as label() does before it
+    // colors. ``sources[piece]`` is the label it came from, entry 0 background.
+    int32_t split_labels(const ArrayView& in, int32_t* out, bool wrap, std::vector<int64_t>& sources) {
+        validate_neighborhood_ndim(in.ndim());
+        const int32_t n = compact_(in, out, /*first_seen=*/false);
+        sources = label_values(in, out, n);
+        std::lock_guard<std::mutex> engine_lock(pool_->mu);
+        LabelRuns runs(out, in.shape, pool_->pool, n_threads_);
+        runs.find();
+        const int32_t pieces = runs.split(n, wrap, &sources);
+        runs.write();
+        return pieces;
+    }
+
 private:
     static void check_metric_(int p, const char* name) {
         if (p != 1 && p != 2) throw std::invalid_argument(std::string(name) + ": p must be 1 or 2");
@@ -981,6 +1012,11 @@ struct LabelOptions {
     int color_mode = -1;           // search on one thread (0), all (1), or as pays (-1)
     bool wrap = false;             // periodic boundaries
     bool first_seen = false;       // number cells in scan order
+    // Treat separate pieces of one label as separate cells; pixels that meet at
+    // a corner are one piece. This is only for the image: a call that refers to
+    // cells by label (a table without an image, ``previous``, ``track_labels``,
+    // or explicit edges) keeps labels whole.
+    bool split = true;
     int weight_objective = 0;      // 1 maximize, -1 minimize boundary contrast
     int weight_mode = static_cast<int>(ReduceMode::Min);
     const double* de_table = nullptr;    // (n_colors + 1)^2 finite values
@@ -1381,21 +1417,6 @@ private:
         return N > 0 ? *std::max_element(colors_.begin(), colors_.begin() + N) : 0;
     }
 
-    // sources_[k] = the caller's value for compact label k.
-    void record_sources_(const ArrayView& source, const int32_t* compact, int32_t n_labels) {
-        sources_.assign(static_cast<size_t>(n_labels) + 1, 0);
-        dispatch_dtype("label", source.dtype, [&](auto* tag) {
-            using T = std::remove_pointer_t<decltype(tag)>;
-            const T* src = source.as<T>();
-            int32_t last = 0;
-            for (int64_t i = 0, total = source.size(); i < total; ++i) {
-                if (compact[i] == last) continue;
-                last = compact[i];
-                if (last) sources_[last] = static_cast<int64_t>(whole_label(src[i]));
-            }
-        });
-    }
-
     // ``source`` is the caller's image, and ``mask`` the same or its int32 codes.
     int label_(const ArrayView& mask, const ArrayView& source, const LabelOptions& opt,
                uint8_t* out_ptr, PreparedRaster* prepared, bool& fits) {
@@ -1456,62 +1477,55 @@ private:
             bg_mask_.resize(static_cast<size_t>(total));
             int32_t* expanded = expand_bufs_.lbl();
             uint8_t* bg = bg_mask_.data();
-            bool has_negative = false;
-            dispatch_dtype("label", mask.dtype,
-                [&](auto* tag) {
-                    using T = std::remove_pointer_t<decltype(tag)>;
-                    if (format_input) fits = cast_with_bg<T>(
-                        mask.as<T>(), expanded, bg, total,
-                        pool_->pool, n_threads_);
-                    else fits = cast_with_bg<T, true>(
-                        mask.as<T>(), expanded, bg, total,
-                        pool_->pool, n_threads_, &has_negative);
+            // The runs of labels are listed on the way, while the pixels are at
+            // hand, and the next steps work on that list.
+            LabelRuns runs(expanded, shape, pool_->pool, n_threads_);
+            std::atomic<bool> all_fit{true};
+            dispatch_dtype("label", mask.dtype, [&](auto* tag) {
+                using T = std::remove_pointer_t<decltype(tag)>;
+                const T* in = mask.as<T>();
+                runs.find([&](int64_t begin, int64_t end) {
+                    if (!cast_with_bg<T>(in + begin, expanded + begin, bg + begin, end - begin, pool_->pool, 1))
+                        all_fit.store(false, std::memory_order_relaxed);
                 });
+            });
+            fits = all_fit.load();
             if (!fits) return 0;   // the caller compacts and retries
-            if (has_negative) throw std::invalid_argument(
+            if (!format_input && runs.low() < 0) throw std::invalid_argument(
                 "format_input=False requires nonnegative labels");
             stage("cast");
 
-            // 0b. Optional format_labels: compact nonzero labels to 1..N
-            // in place inside expand_bufs_.lbl(). When format_input=False
-            // the caller is asserting labels are already 1..N.
+            // 0b. Compact nonzero labels to 1..N. When format_input=False the
+            // caller is asserting labels are already 1..N.
             const int32_t* expand_input = expanded;
-            int32_t input_max_label = 0;
-            if (format_input) {
-                bool background_changed = false;
-                const int n_labels = first_seen
-                    ? format_labels_inplace_first_seen(
-                        expanded, total, pool_->pool, n_threads_, &background_changed)
-                    : format_labels_inplace(
-                        expanded, total, pool_->pool, n_threads_, &background_changed);
-                input_max_label = n_labels;
-                // Rebuild the mask only when normalization changed its background.
-                if (background_changed) {
-                    auto update_background = [expanded, bg](size_t begin, size_t end) {
-                        for (size_t i = begin; i < end; ++i) bg[i] = expanded[i] == 0;
-                    };
-                    if (n_threads_ <= 1 || total < 500000) update_background(0, total);
-                    else dispatch_parallel(pool_->pool, static_cast<size_t>(total),
-                        static_cast<size_t>(n_threads_) * DISPATCH_CHUNKS_PER_THREAD,
-                        update_background);
-                }
-                stage("format");
-                // Empty / all-bg input: output is all zeros, no
-                // expansion / coloring needed.
-                if (n_labels == 0) {
-                    if (!prepared && out_ptr) std::memset(out_ptr, 0,
-                                static_cast<size_t>(total) * sizeof(uint8_t));
-                    early_exit_empty = true;
-                }
+            int32_t input_max_label = runs.high();
+            if (!format_input) check_table_size(input_max_label, total, "format_input=False requires labels 1..N");
+            else if (runs.low() >= 0) input_max_label = runs.compact(first_seen);
+            else {
+                // The lowest label is the background.
+                if (first_seen) format_labels_inplace_first_seen(expanded, total, pool_->pool, n_threads_);
+                else format_labels_inplace(expanded, total, pool_->pool, n_threads_);
+                runs.find([&](int64_t begin, int64_t end) {
+                    for (int64_t i = begin; i < end; ++i) bg[i] = expanded[i] == 0;
+                });
+                input_max_label = runs.high();
             }
-            if (!format_input) {
-                input_max_label = parallel_max_label_(expand_input, total);
-                check_table_size(input_max_label, total, "format_input=False requires labels 1..N");
+            // Empty / all-bg input: output is all zeros, no expansion /
+            // coloring needed.
+            if (format_input && input_max_label == 0) {
+                if (!prepared && out_ptr) std::memset(out_ptr, 0, static_cast<size_t>(total) * sizeof(uint8_t));
+                early_exit_empty = true;
             }
+            // 0c. Separate pieces of a label become cells of their own.
+            if (opt.split && (out_ptr || prepared) && !track
+                && !opt.extra_edges.given && !opt.soft_extra_edges.given)
+                input_max_label = runs.split(input_max_label, wrap);
+            runs.write();
+            stage("format");
         if (!early_exit_empty) {
 
             if (track) {
-                record_sources_(source, expand_input, input_max_label);
+                sources_ = label_values(source, expand_input, input_max_label);
                 stage("track");
             }
 

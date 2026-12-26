@@ -25,10 +25,14 @@ The Python package builds the single extension `ncolor._backend._impl`.
 The engine owns a persistent thread pool and runs
 
 ```
-expand → find_pairs → color → soft post-pass → apply_lut
+split → expand → find_pairs → color → soft post-pass → apply_lut
 ```
 
 end-to-end under one `gil_scoped_release`.
+
+`split` numbers the separate pieces of each label, so that every vertex
+of the graph is one connected cell and a 2D graph of touching cells is
+planar. Calls that refer to cells by label skip it.
 
 `Solver.color_graph` enters that pipeline at the `color` stage: it takes
 an edge list instead of an image, so expand / find_pairs / apply_lut are
@@ -96,6 +100,7 @@ does. `cpp/example_standalone.cpp` runs the pipeline from plain C++; see
 | `expand_clean.hpp` | Antipodal-bridge test + despur cascade fused with expand (the default `"clean"` mode); only removes pixels that expansion added |
 | `connect.hpp` | `find_pairs` adjacency scan (dual-emit hard + soft) |
 | `cc_label.hpp` | Connected-components labeling (drop-in for `skimage.measure.label`) |
+| `label_runs.hpp` | Number labels 1..N and the separate pieces of each, from runs of pixels, in any number of dimensions |
 | `format_labels.hpp` | Compact non-sequential labels to `1..N`; range-checked parallel casts from bool, any integer width and float |
 | `color.hpp` | BFS coloring + Welsh-Powell + repair |
 | `picker.hpp` | The coloring picker that `label` and `color_graph` run. Greedy passes with the number of colors asked for settle most images. Otherwise it starts from a valid greedy coloring and looks for one color less at a time, with many short independent searches on what is left after setting aside the vertices that can always be colored last. The lowest-numbered success wins and searches are limited by counted work, so the coloring depends on neither the thread schedule nor the clock |

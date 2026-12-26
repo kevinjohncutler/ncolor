@@ -27,7 +27,7 @@ def label(lab, n=4, conn=1, max_depth=30, expand=True,
           min_contact=1, expand_mode="clean",
           soft_extra_edges=None, soft_conn=2, soft_radius=2,
           clean_mask=False, expand_axes=None, expand_exclude_axes=None,
-          _engine=None, _prepared=None):
+          split=True, _engine=None, _prepared=None):
     """4-color graph coloring of a label image.
 
     Returns a uint8 image where every foreground pixel of ``lab`` has
@@ -45,6 +45,16 @@ def label(lab, n=4, conn=1, max_depth=30, expand=True,
 
     Pass ``out=`` (uint8 array, exact shape) to reuse an output buffer
     across calls.
+
+    ``split=True`` (default) colors the separate pieces of a label as
+    separate cells, so the pieces of one label can get different colors.
+    With connected cells, a 2D image can be colored with four colors; a
+    label in several pieces can touch any number of others and need more.
+    Pixels that meet only at a corner are one piece. ``split=False`` gives
+    every label a single color, for example to follow cells through a movie.
+    Labels also stay whole with ``return_lut``, ``extra_edges``, and
+    ``soft_extra_edges``, which refer to cells by label. To have the colors
+    of the pieces as a table, see :func:`ncolor.split_labels`.
 
     ``n`` is the color target, from 1 through 255. A graph that needs more
     gets more, up to the output dtype's limit of 255, unless ``max_depth``
@@ -209,7 +219,7 @@ def label(lab, n=4, conn=1, max_depth=30, expand=True,
             soft_extra_edges=soft_extra_edges, soft_conn=int(soft_conn),
             soft_radius=int(soft_radius), clean_mask=bool(clean_mask),
             expand_axes=expand_axes, expand_exclude_axes=expand_exclude_axes,
-            capture_stages=bool(verbose), _prepared=_prepared)
+            split=bool(split) and not return_lut, capture_stages=bool(verbose), _prepared=_prepared)
         if _prepared is not None:
             return _prepared
         stages = solver.get_last_stages() if verbose else ()

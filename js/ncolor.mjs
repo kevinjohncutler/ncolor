@@ -94,7 +94,10 @@ class Ncolor {
   /**
    * Color a label image. Returns ``colors`` (one byte per pixel), ``n``,
    * ``nConflicts``, ``nSoftViolations``, and ``lut`` (color by compact cell
-   * number). Pass ``image: false`` to skip ``colors``, or ``out`` to reuse an
+   * number). Separate pieces of a label are cells of their own, numbered after
+   * the labels, unless ``split`` is false or the call goes by label
+   * (``trackLabels``, ``previous``, explicit edges, or no image).
+   * Pass ``image: false`` to skip ``colors``, or ``out`` to reuse an
    * array. With ``trackLabels`` or ``previous`` it adds ``labels`` and
    * ``colorsByLabel``; hand the latter back as ``previous`` to keep colors
    * from one frame to the next.
@@ -202,6 +205,19 @@ class Ncolor {
       const found = { labels: labels.read(), n };
       if (rest.perLabel) found.sourceLabels = this.#result('source_labels');
       return found;
+    });
+  }
+
+  /**
+   * Give each separate piece of a label a number, as ``label`` does before it
+   * colors. ``sourceLabels[piece]`` is the label the piece came from.
+   */
+  splitLabels(labels, shape, options = {}) {
+    const { out, ...rest } = options;
+    return this.#withImage(labels, shape, rest, (at, set, scope) => {
+      const pieces = scope.output(Int32Array, at.size, out);
+      const n = this.#check(this.#core._ncolor_split_labels(this.#engine, ...at.args, set, pieces.ptr));
+      return { pieces: pieces.read(), n, sourceLabels: this.#result('source_labels') };
     });
   }
 

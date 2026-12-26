@@ -6,7 +6,8 @@
  *     const { colors, n } = await gpu.label(labelBuffer, { n: 6 });
  *
  * ``colors`` is a GPUBuffer of u32 indexed by label, ready for a shader:
- * ``colors[labels[pixel]]``. The result is the one ``nc.label`` gives.
+ * ``colors[labels[pixel]]``. A label in several pieces keeps one
+ * color, as in ``nc.label`` with ``split: false``, whose result this is.
  *
  * The per-pixel stages run here: growing the labels, clearing thin bridges,
  * and collecting the pairs that touch. The pairs, a few kilobytes, go to the

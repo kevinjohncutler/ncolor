@@ -344,6 +344,11 @@ class Engine:
         from .color import regionprops
         return regionprops(labels, n_labels=n_labels, _engine=self)
 
+    def split_labels(self, labels, wrap=False):
+        """As :func:`ncolor.split_labels`, on this engine."""
+        from .format import split_labels
+        return split_labels(labels, wrap=wrap, _engine=self)
+
     def format_labels(self, labels, **kwargs):
         """As :func:`ncolor.format_labels`, on this engine."""
         from .format import format_labels as _format_labels

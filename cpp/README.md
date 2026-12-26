@@ -38,6 +38,7 @@ The pieces, in pipeline order:
 |---|---|
 | `threadpool.h`, `dispatch.hpp` | persistent fork-join pool with a wait-on-address idle path; atomic work-stealing chunk dispatch |
 | `cc_label.hpp` | N-D connected-components labeling |
+| `label_runs.hpp` | Number labels 1..N and the separate pieces of each |
 | `format_labels.hpp` | compact labels to `1..N`; range-checked casts from any integer or float type |
 | `expand.hpp`, `expand_lp.hpp`, `chamfer.hpp` | N-D L1 / L2 Voronoi expansion (Saito-Toriwaki and Felzenszwalb sweeps) with NEON / SSE / AVX2 inner loops |
 | `expand_clean.hpp` | the same expansion fused with bridge and stub removal (the `"clean"` mode) |

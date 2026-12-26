@@ -301,6 +301,12 @@ PYBIND11_MODULE(_impl, m) {
                  return components_by_label(labels, [&](const ArrayView& in, int32_t* out, std::vector<int32_t>& sources) {
                      return e.components_per_label(in, out, conn.value_or(DEFAULT_CONN), sources); });
              }, "labels"_a, "conn"_a = py::none())
+        .def("split_labels", [](ExpandEngine& e, const py::object& labels, bool wrap) {
+                 std::vector<int64_t> sources;
+                 const py::tuple found = components(labels, [&](const ArrayView& in, int32_t* out) {
+                     return e.split_labels(in, out, wrap, sources); });
+                 return py::make_tuple(found[0], to_array(sources));
+             }, "labels"_a, "wrap"_a = false)
         .def("regionprops", [](ExpandEngine& e, const py::object& labels, int n_labels) {
                  return properties(labels, [&](const ArrayView& in) { return e.regionprops(in, n_labels); });
              }, "labels"_a, "n_labels"_a = 0,
@@ -450,7 +456,7 @@ PYBIND11_MODULE(_impl, m) {
                          int connect_radius, int despur_iters, bool despur_remove_thin, int min_contact,
                          const std::string& expand_mode, const py::object& soft_extra_edges, int soft_conn,
                          int soft_radius, bool clean_mask, const py::object& expand_axes,
-                         const py::object& expand_exclude_axes, PreparedRaster* prepared, bool retain_layout) {
+                         const py::object& expand_exclude_axes, PreparedRaster* prepared, bool retain_layout, bool split) {
                  validate_coloring_budget(n_colors, max_depth);
                  Input in(mask, "label");
                  const Edges extra(extra_edges, "extra_edges", "(E, 2) int array of 1-indexed cell-pair constraints");
@@ -468,7 +474,7 @@ PYBIND11_MODULE(_impl, m) {
                  o.connect_radius = connect_radius; o.min_contact = min_contact;
                  o.despur_iters = despur_iters; o.despur_remove_thin = despur_remove_thin;
                  o.soft_conn = soft_conn; o.soft_radius = soft_radius;
-                 o.clean_mask = clean_mask; o.retain_layout = retain_layout;
+                 o.clean_mask = clean_mask; o.retain_layout = retain_layout; o.split = split;
                  auto out = prepared ? py::array_t<uint8_t>(0) : output_image(out_arg, in.view.shape);
                  uint8_t* dst = prepared ? nullptr : out.mutable_data();
                  int used;
@@ -485,7 +491,7 @@ PYBIND11_MODULE(_impl, m) {
              "min_contact"_a = d.min_contact, "expand_mode"_a = d.expand_mode, "soft_extra_edges"_a = py::none(),
              "soft_conn"_a = d.soft_conn, "soft_radius"_a = d.soft_radius, "clean_mask"_a = d.clean_mask,
              "expand_axes"_a = py::none(), "expand_exclude_axes"_a = py::none(),
-             "_prepared"_a = nullptr, "_retain_layout"_a = d.retain_layout,
+             "_prepared"_a = nullptr, "_retain_layout"_a = d.retain_layout, "split"_a = d.split,
              "Color a label image. See ncolor.label for the options and\n"
              "LabelOptions in engine.hpp for the ones only used here. ``out`` is\n"
              "an optional uint8 array of the input's shape to write into.\n"

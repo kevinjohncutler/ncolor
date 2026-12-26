@@ -40,7 +40,7 @@ def test_snapshot_density_boundary_and_partial_blocks(shape, delta, clustered):
         indices = np.random.default_rng(754).choice(image.size, count, replace=False)
     image.flat[indices] = 1 + np.arange(count) % 7
     engine = ncolor.Engine(n_threads=4)
-    options = dict(expand=False, format_input=False)
+    options = dict(expand=False, format_input=False, split=False)
     expected = engine.label(image, n=16, **options)
     snapshot = engine.prepare_labels(image, **options)
     if image.size >= 262144 and delta <= 0:

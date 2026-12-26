@@ -21,6 +21,11 @@ Pulls a precompiled wheel (Linux x86_64 / aarch64, macOS arm64 / x86_64, Windows
 import ncolor
 ncolor_masks = ncolor.label(masks)                    # 4-color
 ncolor_masks, n = ncolor.label(masks, return_n=True)  # + color count
+
+# A label in separate pieces gets a color for each piece, not one per label.
+pieces, source = ncolor.split_labels(masks)    # source[piece] is its label in masks
+lut = ncolor.label(pieces, return_lut=True)    # lut[piece] is its color
+ncolor_masks = ncolor.label(masks, split=False)       # or: one color per label
 labels = ncolor.format_labels(masks)                  # compact to 1..N
 labels = ncolor.format_labels(masks, clean=True)      # + split disjoint pieces, drop tiny components
 ncolor.release_buffers()                              # free the scratch kept between calls (optional)

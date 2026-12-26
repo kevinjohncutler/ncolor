@@ -16,9 +16,22 @@ and versions follow [semantic versioning](https://semver.org/).
   frame and never into another one, while cells that meet across frames
   still count as neighbors. The C and JavaScript interfaces have the same
   options.
+- `split_labels` numbers the separate pieces of each label. It returns the
+  image of pieces and, for each piece, the label it came from. C has
+  `ncolor_split_labels` and JavaScript `splitLabels`.
 
 ### Changed
 
+- `label` and `prepare_labels` color the separate pieces of a label as
+  separate cells, so one label can show in more than one color. A label in
+  pieces can touch any number of others, and such 2D images needed 5 or more
+  colors. The four color theorem covers connected cells, and they now get
+  four. Pixels that meet at a corner count as connected. A mask that is only
+  true and false is colored by its components. `split=False` keeps one color
+  per label. Calls that refer to cells by label always do: `return_lut`,
+  `extra_edges`, and `soft_extra_edges`, and in C and JavaScript also
+  `previous` and `track_labels`. For the colors of the pieces as a table, use
+  `split_labels`.
 - The search for a coloring is simpler and usually finds fewer colors. It
   starts from a valid greedy coloring and removes one color at a time with
   a few independent searches of one kind, instead of a series of different

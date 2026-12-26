@@ -43,6 +43,29 @@ def format_labels(labels, clean=False, min_area=9, despur=False,
     return labels.astype(dtype, copy=False)
 
 
+def split_labels(labels, wrap=False, _engine=None):
+    """Give each separate piece of a label a number of its own.
+
+    :func:`ncolor.label` does this before it colors, so the pieces of one
+    label can get different colors, and no table from labels to colors can
+    describe the result. Each piece does have one color and one label::
+
+        pieces, source = ncolor.split_labels(labels)
+        lut = ncolor.label(pieces, return_lut=True)
+        colors = lut[pieces]        # the same image as ncolor.label(labels)
+        labels = source[pieces]     # the input again
+        lut[source == 7]            # every color label 7 has
+
+    Returns ``pieces``, an int32 image numbered 1..N with background 0, and
+    ``source``, the label of each piece by number. The first piece of every
+    label comes first, in ascending label order, and further pieces follow.
+    ``source[0]`` is 0. Pixels that meet only at a corner are one piece.
+    ``wrap=True`` also joins pieces across opposite image edges.
+    """
+    with _use(_engine) as engine:
+        return engine._expand.split_labels(labels, wrap=bool(wrap))
+
+
 def delete_spurs(arr, hole_threshold=5, *, mode="cardinal",
                  threshold=None, max_iter=-1, kind="auto",
                  max_iters=None, remove_thin=False, _engine=None):

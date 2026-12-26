@@ -12,6 +12,7 @@ Public names:
 * ``label``                — 4-color graph coloring of a label image
 * ``connect``              — adjacency pairs in a label image
 * ``format_labels``        — normalize labels to contiguous 1..N with bg=0
+* ``split_labels``         - number the separate pieces of each label
 * ``expand_labels``        — Voronoi-style label expansion (L1 / L2)
 * ``connected_components`` — N-D connected-components labeling
 * ``regionprops``          — area / bbox / centroid for a labeled image
@@ -29,6 +30,7 @@ __all__ = [
     "label",
     "connect",
     "format_labels",
+    "split_labels",
     "expand_labels",
     "connected_components",
     "regionprops",
@@ -47,6 +49,7 @@ _LAZY_ATTRS = {
     "connected_components": ".color",
     "regionprops": ".color",
     "format_labels": ".format",
+    "split_labels": ".format",
     "expand_labels": ".expand",
     "delete_spurs": ".format",
     "color_graph": ".color",

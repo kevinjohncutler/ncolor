@@ -44,6 +44,8 @@ export interface ContactOptions {
   weightObjective?: number | string;
   weightMode?: string;
   cleanMask?: boolean;
+  /** Color separate pieces of a label as separate cells. Default true. */
+  split?: boolean;
   despurIters?: number;
   despurRemoveThin?: boolean;
 }
@@ -116,6 +118,8 @@ export interface Ncolor {
   expandWithDistance(labels: Image, shape?: Shape, options?: Growth): { labels: Int32Array; distance: Float64Array };
   connectedComponents(image: Image, shape?: Shape, options?: { conn?: number; perLabel?: boolean; out?: Int32Array }):
     { labels: Int32Array; n: number; sourceLabels?: Int32Array };
+  splitLabels(labels: Image, shape?: Shape, options?: { wrap?: boolean; out?: Int32Array }):
+    { pieces: Int32Array; n: number; sourceLabels: Float64Array };
   regionprops(labels: Image, shape?: Shape, options?: { nLabels?: number }): {
     nLabels: number; area: Float64Array; bboxMin: Float64Array; bboxMax: Float64Array; centroid: Float64Array };
   deleteSpurs(image: Image, shape?: Shape, options?: {

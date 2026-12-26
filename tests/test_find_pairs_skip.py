@@ -57,7 +57,7 @@ def _reference(m, conn, radius, wrap):
 @pytest.mark.parametrize("shape,seed,wrap", _CASES)
 def test_pair_sets_match_reading_every_offset(shape, seed, wrap):
     m = ncolor.format_labels(_image(shape, seed)).astype(np.int32)
-    ncolor.label(m, expand=False, format_input=False, wrap=wrap)
+    ncolor.label(m, expand=False, format_input=False, wrap=wrap, split=False)
     soft = [tuple(p) for p in _get_solver().get_last_soft_pairs().tolist()]
     assert len(soft) == len(set(soft))
     assert set(soft) == _reference(m, 2, 2, wrap) - _reference(m, 1, 1, wrap)
@@ -67,7 +67,7 @@ def test_pair_sets_match_reading_every_offset(shape, seed, wrap):
 
 def test_soft_pairs_exclude_hard_pairs():
     m = _image((64, 80), 7)
-    ncolor.label(m, expand=False)
+    ncolor.label(m, expand=False, split=False)
     soft = {tuple(p) for p in _get_solver().get_last_soft_pairs().tolist()}
     hard = {tuple(p) for p in ncolor.connect(m).tolist()}
     assert soft and hard

@@ -149,6 +149,11 @@ class CLibrary:
         n = self.run("connected_components", *self.image(image), ..., out, options=options)
         return {"labels": out, "n": n, **({"sourceLabels": self.result("source_labels")} if options.get("per_label") else {})}
 
+    def splitLabels(self, image, **options):
+        out = np.empty(image.shape, I32)
+        n = self.run("split_labels", *self.image(image), ..., out, options=options)
+        return {"pieces": out, "n": n, "sourceLabels": self.result("source_labels")}
+
     def regionprops(self, image):
         self.run("regionprops", *self.image(image), ...)
         return {"area": self.result("area"), "bboxMin": self.result("bbox_min"),

@@ -178,6 +178,14 @@ NCOLOR_API int ncolor_connected_components(ncolor_engine* e, const void* image, 
                                            const int64_t* shape, const ncolor_options* o, int32_t* out);
 
 /*
+ * Give each separate piece of a label a number, as ncolor_label does before it
+ * colors. Returns how many. Option "wrap". Result: "source_labels", the label
+ * each piece came from, with entry 0 for background.
+ */
+NCOLOR_API int ncolor_split_labels(ncolor_engine* e, const void* labels, int dtype, int ndim,
+                                   const int64_t* shape, const ncolor_options* o, int32_t* out);
+
+/*
  * Measure labels 1..N. Returns N. Option "n_labels". Results: "area",
  * "bbox_min", "bbox_max" (exclusive), and "centroid", the last three with one
  * row per label and one column per axis.
