@@ -95,41 +95,11 @@ inline bool tabucol(
     std::vector<std::pair<int32_t, int32_t>> best_moves;
     best_moves.reserve(64);
 
-    static const bool dbg_traj = std::getenv("NCOLOR_TABU_TRAJ") != nullptr;
-    int best_total = total_conf;
-    int iters_since_best = 0;
-    if (dbg_traj) {
-        std::fprintf(stderr,
-            "[tabu seed=%llu] start total_conf=%d max_iters=%d budget=%lld\n",
-            (unsigned long long)seed, total_conf, max_iters, budget ? (long long)budget->left : -1LL);
-    }
     for (int it = 0; it < max_iters; ++it) {
-        if (total_conf == 0) {
-            if (dbg_traj) std::fprintf(stderr,
-                "[tabu seed=%llu] SOLVED at it=%d\n",
-                (unsigned long long)seed, it);
-            return true;
-        }
-        // Cancel is a simple atomic load (essentially free with branch
-        // prediction); checking every iter lets us short-circuit
-        // immediately when a sibling worker wins.
-        if (cancel && cancel->load(std::memory_order_relaxed)) {
-            if (dbg_traj) std::fprintf(stderr,
-                "[tabu seed=%llu] Canceled it=%d final=%d best=%d\n",
-                (unsigned long long)seed, it, total_conf, best_total);
-            return false;
-        }
-        if (budget && budget->spent()) {
-            if (dbg_traj) std::fprintf(stderr,
-                "[tabu seed=%llu] BUDGET it=%d final=%d best=%d\n",
-                (unsigned long long)seed, it, total_conf, best_total);
-            return false;
-        }
-        if (dbg_traj && (it % 500 == 0)) {
-            std::fprintf(stderr,
-                "[tabu seed=%llu] it=%d total_conf=%d best=%d\n",
-                (unsigned long long)seed, it, total_conf, best_total);
-        }
+        if (total_conf == 0) return true;
+        // A relaxed load is nearly free, so check on every iteration.
+        if (cancel && cancel->load(std::memory_order_relaxed)) return false;
+        if (budget && budget->spent()) return false;
 
         int best_delta = INT_MAX;
         best_moves.clear();
@@ -160,20 +130,14 @@ inline bool tabucol(
                 }
             }
         }
-        if (best_moves.empty()) {
-            if (dbg_traj) std::fprintf(stderr,
-                "[tabu seed=%llu] EMPTY_MOVES it=%d total_conf=%d best=%d "
-                "iters_since_best=%d\n",
-                (unsigned long long)seed, it, total_conf, best_total,
-                iters_since_best);
-            return false;
-        }
+        if (budget) budget->charge(60 + (int64_t)n_conflicted * k + 3 * (int64_t)in_conflict.size());
+        // Every move is tabu for now; wait for the first to be allowed.
+        if (best_moves.empty()) continue;
 
         auto [u, c_new] = best_moves[next32() % best_moves.size()];
         const uint8_t c_old = colors[u];
         colors[u] = (uint8_t)c_new;
-        if (budget) budget->charge(60 + (int64_t)n_conflicted * k + 3 * (int64_t)in_conflict.size()
-                                   + indptr[u + 1] - indptr[u]);
+        if (budget) budget->charge(indptr[u + 1] - indptr[u]);
         for (int32_t j = indptr[u]; j < indptr[u + 1]; ++j) {
             const int32_t v = indices[j];
             --conf[cidx(v, c_old)];
@@ -182,19 +146,10 @@ inline bool tabucol(
         }
         update_conflict(u);
         total_conf += best_delta;
-        if (total_conf < best_total) {
-            best_total = total_conf;
-            iters_since_best = 0;
-        } else {
-            ++iters_since_best;
-        }
-        // Tabu the reverse move (u → c_old).
-        tabu[cidx(u, c_old)] = it + 10 + (int)(next32() % (total_conf + 1));
+        // Forbid moving u back for a while, longer the more are in conflict
+        // (Galinier and Hao, 1999).
+        tabu[cidx(u, c_old)] = it + 1 + (int)(next32() % 10) + n_conflicted * 6 / 10;
     }
-    if (dbg_traj) std::fprintf(stderr,
-        "[tabu seed=%llu] MAXITER total_conf=%d best=%d "
-        "iters_since_best=%d\n",
-        (unsigned long long)seed, total_conf, best_total, iters_since_best);
     return total_conf == 0;
 }
 

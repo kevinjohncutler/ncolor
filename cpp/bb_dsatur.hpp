@@ -6,7 +6,7 @@
 // vertex has all k colors forbidden, undo recent choices and try a
 // different color.
 //
-// Forward checking via per-vertex forbidden-color bitmask (uint8, K≤4):
+// Forward checking via per-vertex forbidden-color bitmask:
 // before recursing we update neighbors' masks; on backtrack we undo
 // only the bits we actually added (tracked per-recursion).
 //
@@ -25,10 +25,19 @@
 #include <cstdint>
 #include <climits>
 #include <algorithm>
+#include <numeric>
+#include <random>
+#include <utility>
 
 #include "work_budget.hpp"
 
 namespace ncolor_cpp {
+
+// Colors that fit the bitmask next to the unused bit 0.
+constexpr int EXACT_MAX_COLORS = 31;
+
+// Work for coloring one vertex; most of it is the scan for the next one.
+inline int64_t exact_step_work(int32_t N) { return 80 + N / 2; }
 
 struct BBDSatur {
     int32_t N;
@@ -36,7 +45,8 @@ struct BBDSatur {
     const int32_t* indptr;
     const int32_t* indices;
     std::vector<uint8_t> colors;     // [N] 0=uncolored, else 1..k
-    std::vector<uint8_t> forbidden;  // [N] bitmask of forbidden colors (bit c)
+    std::vector<uint32_t> forbidden;  // [N] bitmask of forbidden colors (bit c)
+    std::vector<int32_t> order;       // [N] vertices as ties are broken
     std::vector<int32_t> sat_deg;    // [N] cached saturation (popcount of forbidden)
     int64_t node_count = 0;
     int64_t node_budget = 0;         // 0 = unbounded
@@ -50,7 +60,7 @@ struct BBDSatur {
         int32_t best = -1;
         int32_t best_sat = -1;
         int32_t best_deg = -1;
-        for (int32_t u = 0; u < N; ++u) {
+        for (const int32_t u : order) {
             if (colors[u] != 0) continue;
             const int32_t s = sat_deg[u];
             if (s > best_sat ||
@@ -68,7 +78,7 @@ struct BBDSatur {
     // undo only the bits this call actually set.
     void apply(int32_t u, uint8_t c, std::vector<int32_t>& touched) {
         colors[u] = c;
-        const uint8_t bit = (uint8_t)(1u << c);
+        const uint32_t bit = uint32_t{1} << c;
         const int32_t kend = indptr[u + 1];
         for (int32_t k_ = indptr[u]; k_ < kend; ++k_) {
             const int32_t v = indices[k_];
@@ -83,9 +93,9 @@ struct BBDSatur {
 
     void unapply(int32_t u, uint8_t c, const std::vector<int32_t>& touched) {
         colors[u] = 0;
-        const uint8_t bit = (uint8_t)(1u << c);
+        const uint32_t bit = uint32_t{1} << c;
         for (int32_t v : touched) {
-            forbidden[v] &= (uint8_t)~bit;
+            forbidden[v] &= ~bit;
             --sat_deg[v];
         }
     }
@@ -121,7 +131,7 @@ struct BBDSatur {
             if (cancel && cancel->load(std::memory_order_relaxed)) return LIMIT;
             // Per-node cost is O(N), since pick_next is a linear scan, so
             // a fixed node budget alone can mean seconds on large graphs.
-            if (budget && !budget->charge(80 + N / 2)) return LIMIT;
+            if (budget && !budget->charge(exact_step_work(N))) return LIMIT;
             ++node_count;
             if (node_budget > 0 && node_count > node_budget) return LIMIT;
             const int32_t u = pick_next();
@@ -185,6 +195,10 @@ struct BBDSatur {
 // Solve k-coloring via B&B + DSatur. `colors` is output (1..k on
 // success). Returns true iff a k-coloring exists.
 //
+// seed: 0 breaks ties by vertex index; any other value by an order drawn from
+// it. How long the search takes depends heavily on that order, so a few short
+// runs with different seeds find what one long run may not.
+//
 // node_budget: cap on recursion node count (0 = unbounded). Useful as
 // a safety net; for K_5-free graphs of our size the tree is small in
 // practice (1-2× N nodes typical).
@@ -193,10 +207,11 @@ inline bool bb_dsatur(
     std::vector<uint8_t>& colors,
     int64_t node_budget = 0,
     const std::atomic<bool>* cancel = nullptr,
-    WorkBudget* budget = nullptr)
+    WorkBudget* budget = nullptr,
+    uint64_t seed = 0)
 {
     if (N <= 0) { colors.clear(); return true; }
-    if (k <= 0 || k > 7) return false;  // bitmask is uint8, supports up to k=7
+    if (k <= 0 || k > EXACT_MAX_COLORS) return false;
 
     BBDSatur s;
     s.N = N; s.k = k;
@@ -204,6 +219,13 @@ inline bool bb_dsatur(
     s.colors.assign((size_t)N, 0);
     s.forbidden.assign((size_t)N, 0);
     s.sat_deg.assign((size_t)N, 0);
+    s.order.resize((size_t)N);
+    std::iota(s.order.begin(), s.order.end(), 0);
+    if (seed) {
+        // Written out: std::shuffle differs between standard libraries.
+        std::mt19937_64 random(seed);
+        for (int32_t i = N; i-- > 1;) std::swap(s.order[i], s.order[random() % (uint64_t)(i + 1)]);
+    }
     s.node_budget = node_budget;
     s.budget = budget;
     s.cancel = cancel;

@@ -946,7 +946,7 @@ struct PreparedRaster {
     std::vector<double> edge_weights;
     std::vector<float> soft_weights;
     int32_t n_vertices = 0;
-    int active_ndim = 0, weight_objective = 0;
+    int weight_objective = 0;
     bool wrap = false, ready = false;
     void allocate_render(size_t total, int32_t labels) {
         if (labels <= UINT8_MAX) render_labels.emplace<std::vector<uint8_t>>(total, 0);
@@ -978,7 +978,7 @@ struct LabelOptions {
     // Axes to grow along, by default all. Each slice along the others grows,
     // and is cleaned, on its own. Contacts still count along every axis.
     AxisChoice expand_axes;
-    int color_mode = -1;           // picker: -1 auto, 0 serial attempts, 1 always race
+    int color_mode = -1;           // search on one thread (0), all (1), or as pays (-1)
     bool wrap = false;             // periodic boundaries
     bool first_seen = false;       // number cells in scan order
     int weight_objective = 0;      // 1 maximize, -1 minimize boundary contrast
@@ -1073,8 +1073,6 @@ public:
         drop_(fp_ht_buf_); drop_(fp_primary_buf_); drop_(fp_counts_buf_);
         drop_(fp_dual_ht_bufs_); drop_(fused_soft_pairs_);
         drop_(last_stages_);
-        drop_(picker_scratch_.per_attempt_colors_);
-        drop_(picker_scratch_.per_attempt_ok_);
         last_n_conflicts_ = 0;
         n_soft_violations_last_ = 0.0;
         lut_.assign(1, 0);
@@ -1173,14 +1171,14 @@ public:
         sources_.clear();
         const int32_t N = prepared.n_vertices;
         if (N > 0) {
-            // Keep topology in the snapshot. Only the coloring and picker
-            // scratch belong to the engine, allowing concurrent readers.
+            // Keep topology in the snapshot. Only the coloring belongs
+            // to the engine, allowing concurrent readers.
             used = pick_coloring(N, static_cast<int32_t>(prepared.src.size()),
-                n_colors, max_depth, 10, -1, prepared.active_ndim, prepared.wrap,
+                n_colors, max_depth, 10, -1,
                 prepared.edge_weights.empty() ? nullptr : prepared.edge_weights.data(),
                 palette.empty() ? nullptr : palette.data(), prepared.weight_objective,
                 prepared.indptr, prepared.indices, prepared.src, prepared.dst,
-                colors_, last_n_conflicts_, picker_scratch_, &pool_->pool, n_threads_);
+                colors_, last_n_conflicts_, pool_->pool);
             if (!prepared.soft_indices.empty()) {
                 n_soft_violations_last_ = soft_local_search(colors_.data(), N,
                     prepared.indptr.data(), prepared.indices.data(),
@@ -1322,13 +1320,10 @@ private:
                                              N, M, indptr_, indices_);
             stage("build_csr");
 
-            // ndim=2 / wrap=false only steer the picker's internal
-            // heuristics (attempt budgets); an abstract graph has no
-            // embedding, so the 2D setting is the right neutral value.
             const bool kept = previous.given && keep_colors_(N, n_colors, previous, /*by_vertex=*/true);
             n_used = kept ? palette_size_(N)
                 : solve_coloring_(N, M, n_colors, max_depth, rand_period,
-                                  color_mode, /*ndim=*/2, /*wrap=*/false);
+                                  color_mode);
             stage("color");
 
             if (!soft.empty() && n_used > 0) {
@@ -1940,17 +1935,11 @@ private:
                 }
             }
 
-            // 4. Coloring: BFS + repair fallback × attempts_per_n random
-            // offsets, retrying with cur_n+1 if all attempts fail. See
-            // ``solve_coloring_`` for full algorithm + parallel-attempt
-            // dispatch.
+            // 4. Coloring; see picker.hpp.
             const bool kept = !prepared && opt.previous.given &&
                 keep_colors_(N, n_colors, opt.previous);
             n_used = prepared ? (N > 0 ? 1 : 0) : kept ? palette_size_(N) : solve_coloring_(N, M, n_colors, max_depth, rand_period,
-                                     color_mode,
-                                     static_cast<int>(std::count_if(shape.begin(), shape.end(),
-                                         [](int64_t extent) { return extent > 1; })), wrap,
-                                     edge_weights_ptr, de_ptr, wobj);
+                                     color_mode, edge_weights_ptr, de_ptr, wobj);
             stage("color");
 
             // 4b. Optional soft-edge local search. Operates on the valid
@@ -2080,8 +2069,6 @@ private:
         }  // close: if (!early_exit_empty)
         if (prepared) {
             snapshot.shape = shape;
-            snapshot.active_ndim = static_cast<int>(std::count_if(shape.begin(), shape.end(),
-                [](int64_t extent) { return extent > 1; }));
             snapshot.wrap = wrap;
             snapshot.weight_objective = weight_objective;
             if (early_exit_empty) {
@@ -2255,19 +2242,18 @@ private:
     }
 
     // The picker itself lives in picker.hpp (no Python dependency); this
-    // forwards the Solver's CSR, edge list, color buffer and scratch.
+    // forwards the Solver's CSR, edge list, and color buffer.
     int solve_coloring_(int32_t N, int32_t M, int n_colors,
                         int max_depth, int rand_period,
-                        int color_mode, int ndim, bool wrap,
+                        int color_mode,
                         const double* edge_weights = nullptr,
                         const double* de_table = nullptr,
                         int weight_obj = 0) {
         return pick_coloring(
-            N, M, n_colors, max_depth, rand_period, color_mode, ndim, wrap,
+            N, M, n_colors, max_depth, rand_period, color_mode,
             edge_weights, de_table, weight_obj,
             indptr_, indices_, src_idx_, dst_idx_,
-            colors_, last_n_conflicts_, picker_scratch_,
-            &pool_->pool, n_threads_);
+            colors_, last_n_conflicts_, pool_->pool);
     }
 
     // Apply the color LUT to ``expanded[i]``: bg pixels (bg_mask_[i]==1)
@@ -2370,7 +2356,6 @@ private:
     int last_n_conflicts_ = 0;
     std::vector<std::pair<std::string, double>> last_stages_;
     // Per-attempt scratch for the picker's parallel race. Reused across calls.
-    PickerScratch picker_scratch_;
 };
 
 }  // namespace ncolor_cpp

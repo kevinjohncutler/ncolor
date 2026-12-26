@@ -17,24 +17,33 @@ and versions follow [semantic versioning](https://semver.org/).
   still count as neighbors. The C and JavaScript interfaces have the same
   options.
 
+### Changed
+
+- The search for a coloring is simpler and usually finds fewer colors. It
+  starts from a valid greedy coloring and removes one color at a time with
+  many short, independent searches, instead of a series of different ones
+  that each added a color when they failed. Dense 3D images typically take 8
+  colors instead of 9, and large 2D images of tightly packed cells reach 4
+  more often. Images that a greedy pass can color keep the colors they had;
+  others may get different ones.
+- `max_depth` is now either 1, which allows no more colors than `n` or a
+  clique needs, or anything larger, which allows as many as necessary.
+- In C++, `pick_coloring` lost the arguments it no longer uses, and `hea.hpp`
+  is gone.
+
 ### Fixed
 
 - The same graph gets the same coloring however busy or slow the machine
-  is. The coloring searches used to stop after a fixed time, 5 to 100 ms
-  each, so with little processor time a hard graph could come back with
-  another valid coloring, or with one color more than asked for. They now
-  stop after a fixed amount of work, chosen to take about as long as before
-  on a fast machine. A slow one spends longer on hard graphs instead of
-  giving up early.
+  is. The coloring searches used to stop after a fixed time, so with little
+  processor time a hard graph could come back with another valid coloring,
+  or with one color more. They now stop after a fixed amount of work.
 - `color_graph` and `label` could return a coloring left over from an
   earlier call on the same engine when the two graphs were nearly equal.
   It was valid, but not the one a new engine gives.
 - Graphs whose vertices have dozens or hundreds of neighbors get a valid
-  coloring, up to the limit of 255 colors. The palette used to grow one
-  color at a time, 30 times at most, so 1000 vertices with 300 neighbors
-  each took 24 seconds and came back with conflicts. They now take 0.4
-  seconds. Such graphs may get other colors than before, and a few more or
-  fewer of them; label images with ordinary contacts are not affected.
+  coloring, up to the limit of 255 colors. 1000 vertices with 300 neighbors
+  each used to take 24 seconds and come back with conflicts, and now take
+  less than 0.1 seconds.
 
 ## [2.4.0] - 2026-12-24
 

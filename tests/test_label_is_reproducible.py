@@ -1,6 +1,6 @@
 """The same image gets the same coloring, whatever the thread count.
 
-``label`` races several searches and takes the lowest-numbered one that
+``label`` runs several searches at once and takes the lowest-numbered one that
 succeeds. It used to abandon every other search the moment any of them
 landed, which let thread scheduling pick the winner: a low-numbered
 attempt that would have won got cut off by a high-numbered one that
@@ -98,16 +98,24 @@ def test_same_coloring_while_the_machine_is_busy():
     assert not mismatches
 
 
-# Graphs that take 25 to 100 ms, most of it in the last searches the picker has.
+# Graphs that take many restarts of the picker's searches.
 HARD_SEEDS = (0, 7, 8, 9, 16, 20, 23)
 
 
 def _hard_graph(seed, n=300, degree=15):
-    """A random graph that takes the picker's fallback searches to color."""
+    """A random graph that greedy passes do not color with 6 colors."""
     rng = np.random.default_rng(seed)
     a, b = rng.integers(0, n, (2, 4 * n * degree))
     pairs = np.unique(np.sort(np.stack([a, b], 1)[a != b], 1), axis=0)
     return rng.permutation(pairs)[:n * degree // 2].astype(np.int32)
+
+
+@pytest.mark.parametrize("seed", HARD_SEEDS)
+def test_same_search_result_at_every_thread_count(seed):
+    first, *rest = [np.asarray(ncolor.color_graph(_hard_graph(seed), n_vertices=300, n=6,
+                                                  _engine=ncolor.Engine(n_threads=t))) for t in (1, 2, 4)]
+    for other in rest:
+        assert np.array_equal(first, other)
 
 
 _COLOR_HARD_GRAPHS = """

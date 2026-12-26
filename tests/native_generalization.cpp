@@ -376,12 +376,11 @@ static void check_large_palettes() {
     ForkJoinPool pool(2);
     for (int mode : {0, 1}) {
         std::vector<uint8_t> colors;
-        PickerScratch scratch;
         int conflicts = -1;
-        const int used = pick_coloring(3, 3, 2, 2, 10, mode, 11, false,
+        const int used = pick_coloring(3, 3, 2, 2, 10, mode,
             weights.data(), palette, 1, ip, ix,
             std::vector<int32_t>(src, src + 3), std::vector<int32_t>(dst, dst + 3),
-            colors, conflicts, scratch, &pool, 2);
+            colors, conflicts, pool);
         assert(used == 3 && conflicts == 0);
     }
 }
@@ -471,6 +470,33 @@ static void check_work_budget() {
         l = some.left;
     }
     assert(left[0] == left[1]);
+}
+
+static void check_restarted_search() {
+    const int64_t terms[] = {1, 1, 2, 1, 1, 2, 4, 1, 1, 2, 1, 1, 2, 4, 8, 1};
+    for (int64_t i = 0; i < 16; ++i) assert(luby(i + 1) == terms[i]);
+
+    // The lowest success wins on any number of threads.
+    ForkJoinPool pool(4);
+    for (bool parallel : {false, true}) {
+        for (int round = 0; round < 50; ++round)
+            assert(lowest_success(pool, parallel, 40, [](int i, const std::atomic<bool>&) { return i % 7 == 5; }) == 5);
+        assert(lowest_success(pool, parallel, 40, [](int, const std::atomic<bool>&) { return false; }) == -1);
+    }
+
+    // K4 with a path hanging off it: only the K4 is left to search with 3 colors.
+    const int32_t src[] = {0, 0, 0, 1, 1, 2, 3, 4}, dst[] = {1, 2, 3, 2, 3, 3, 4, 5};
+    std::vector<int32_t> ip, ix;
+    build_csr_from_pairs(src, dst, 6, 8, ip, ix);
+    const ColoringCore core(ip.data(), ix.data(), 6, 3);
+    assert(core.N == 4 && core.indices.size() == 12 && core.set_aside == std::vector<int32_t>({4, 5}));
+    std::vector<uint8_t> colors{1, 2, 3, 4, 1, 2};
+    const std::vector<uint8_t> before = colors;
+    assert(!search_coloring(ip.data(), ix.data(), 6, 3, 10, WORK_PER_MS, pool, false, colors));
+    assert(colors == before);
+    colors.assign(6, 1);
+    assert(search_coloring(ip.data(), ix.data(), 6, 4, 10, WORK_PER_MS, pool, false, colors));
+    assert(!has_conflict_csr(ip.data(), ix.data(), 6, colors.data()));
 }
 
 static void check_feature_transfers() {
@@ -911,6 +937,7 @@ int main() {
     check_parallel_components();
     check_dispatch_ranges();
     check_pool_exception_recovery();
+    check_restarted_search();
     check_work_budget();
     check_fast_spurs();
     check_thin_spur_allocations();

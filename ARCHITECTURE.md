@@ -98,9 +98,9 @@ does. `cpp/example_standalone.cpp` runs the pipeline from plain C++; see
 | `cc_label.hpp` | Connected-components labeling (drop-in for `skimage.measure.label`) |
 | `format_labels.hpp` | Compact non-sequential labels to `1..N`; range-checked parallel casts from bool, any integer width and float |
 | `color.hpp` | BFS coloring + Welsh-Powell + repair |
-| `picker.hpp` | The coloring picker: the per-color-count race of strategies that `label` and `color_graph` run. The winner is the lowest-numbered search that succeeds, and a search is abandoned only once a lower-numbered one has won, so the coloring does not depend on the thread schedule |
-| `bb_dsatur.hpp` | Iterative branch-and-bound exact DSATUR for the race |
-| `tabucol.hpp`, `hea.hpp`, `clique_lb.hpp` | Picker searches: TabuCol, hybrid evolutionary algorithm, clique lower bound |
+| `picker.hpp` | The coloring picker that `label` and `color_graph` run. Greedy passes with the number of colors asked for settle most images. Otherwise it starts from a valid greedy coloring and looks for one color less at a time, with many short independent searches on what is left after setting aside the vertices that can always be colored last. The lowest-numbered success wins and searches are limited by counted work, so the coloring depends on neither the thread schedule nor the clock |
+| `tabucol.hpp`, `bb_dsatur.hpp` | The two searches: TabuCol, and an iterative exact branch-and-bound DSATUR with a random tie-breaking order per attempt |
+| `clique_lb.hpp`, `work_budget.hpp` | Clique lower bound on the number of colors; the work limit every search charges to |
 | `kempe_sa.hpp` | Separately exposed Kempe-chain simulated annealing refinement |
 | `soft_color.hpp` | Soft-edge local search (ILS + triangle weights) |
 | `recolor.hpp` | Keeps an earlier coloring on a changed graph: repair, then the smallest Kempe swaps, then a short TabuCol run |

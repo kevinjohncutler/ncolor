@@ -46,11 +46,10 @@ def label(lab, n=4, conn=1, max_depth=30, expand=True,
     Pass ``out=`` (uint8 array, exact shape) to reuse an output buffer
     across calls.
 
-    ``n`` is the starting color target, from 1 through 255. The picker
-    may increase it when the graph needs more colors. ``max_depth`` must
-    be positive and limits these attempts; the last one takes as many
-    colors as needed, up to 255, the output dtype's limit. Check ``return_conflicts=True`` or use
-    ``check_conflicts=True`` to detect exhausted searches.
+    ``n`` is the color target, from 1 through 255. A graph that needs more
+    gets more, up to the output dtype's limit of 255, unless ``max_depth``
+    is 1. Check ``return_conflicts=True`` or use ``check_conflicts=True`` to
+    detect a coloring that is not valid.
 
     ``conn`` is the connectivity for the *hard* adjacency graph:
         conn=1: face-only (4-conn in 2D, 6-conn in 3D)
@@ -338,20 +337,16 @@ def color_graph(edges, n_vertices=None, n=4, soft_edges=None, max_depth=30,
         silently drops trailing isolated vertices, so pass it explicitly
         when the count matters.
     n : int
-        Color target, from 1 through 255. The picker tries this target
-        or a proven larger lower bound, then increases the palette if
-        needed. Read the actual count with ``return_n=True``.
+        Color target, from 1 through 255. A graph that needs more colors
+        gets more. Read the actual count with ``return_n=True``.
     soft_edges : (E, 2) array_like of int, optional
         Pairs that *should* differ in color but do not constrain the
         hard coloring. A local-search post-pass minimizes how many of
         them end up sharing a color.
     max_depth : int
-        Positive cap on those escalation steps. The last one, or an earlier
-        one if single steps get slow, takes as many colors as a valid
-        coloring needs. The palette is capped at 255 colors. A graph that
-        needs more, or any graph too hard for ``max_depth=1``, comes back
-        with conflicts. Surface that with
-        ``check_conflicts=True`` (raises) or ``return_conflicts=True``.
+        1 allows no more colors than ``n``, or than a clique in the graph
+        needs, so a graph that needs more comes back with conflicts. Any
+        larger value allows as many colors as necessary, up to 255.
 
     Returns
     -------
