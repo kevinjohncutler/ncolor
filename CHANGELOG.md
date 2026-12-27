@@ -7,6 +7,8 @@ and versions follow [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-26
+
 ### Added
 
 - Labels can grow along some axes only. `expand_labels` takes `axes`, the
@@ -76,6 +78,19 @@ and versions follow [semantic versioning](https://semver.org/).
   coloring, up to the limit of 255 colors. 1000 vertices with 300 neighbors
   each used to take 24 seconds and come back with conflicts, and now take
   less than 0.1 seconds.
+
+### Performance
+
+Measured against 2.4.0 on an Apple M5 Max, over 21 synthetic and sample
+images: `label` is 1.21x faster on average with 8 threads and 1.27x with one.
+
+- 65,536 small square cells: 74.0 to 19.4 ms with 8 threads.
+- Long thin cells, 1024 x 1024: 3.5 to 1.8 ms.
+- Dense 3D tissue, 192 x 192 x 192: 142 to 72 ms.
+- The slowest changes, with 8 threads, are 5 to 10% on a few images.
+
+No image needed more colors than before, and four of the five 3D ones needed
+one fewer.
 
 ## [2.4.0] - 2026-12-24
 
