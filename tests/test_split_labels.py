@@ -115,6 +115,14 @@ def test_split_labels_gives_the_table(engine, options):
     np.testing.assert_array_equal(lut[pieces], engine.label(image, **options))
 
 
+def test_huge_labels_come_back():
+    image = np.array([[2**63 + 7, 0, 5, 0, 2**63 + 7]], np.uint64)
+    pieces, source = ncolor.split_labels(image)
+    assert source.dtype == np.uint64
+    np.testing.assert_array_equal(source[pieces], image)
+    assert ncolor.split_labels(-image.astype(np.int64))[1].dtype == np.int64
+
+
 def test_a_gap_in_the_numbers_does_not_hide_a_split_label():
     # Label 2 is missing, so there are as many pieces as the largest label.
     image = np.zeros((9, 9), np.int32)

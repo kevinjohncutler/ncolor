@@ -28,10 +28,14 @@ and versions follow [semantic versioning](https://semver.org/).
   colors. The four color theorem covers connected cells, and they now get
   four. Pixels that meet at a corner count as connected. A mask that is only
   true and false is colored by its components. `split=False` keeps one color
-  per label. Calls that refer to cells by label always do: `return_lut`,
-  `extra_edges`, and `soft_extra_edges`, and in C and JavaScript also
-  `previous` and `track_labels`. For the colors of the pieces as a table, use
-  `split_labels`.
+  per label. `label` always does when it refers to cells by label: with
+  `return_lut`, `extra_edges`, or `soft_extra_edges`, and in C and JavaScript
+  also with `previous` or `track_labels`, or without an output image.
+- Tables that count cells now count each piece: `n_labels` and
+  `color(return_lut=True)` of prepared labels, and in C and JavaScript `lut` of
+  `label` with an output image. The first piece of every label has the number
+  the label had, and further pieces follow. `split_labels` tells which label
+  each piece came from, and `split=False` gives the tables of 2.4.0.
 - The search for a coloring is simpler and usually finds fewer colors. It
   starts from a valid greedy coloring and removes one color at a time with
   a few independent searches of one kind, instead of a series of different

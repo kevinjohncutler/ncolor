@@ -20,6 +20,10 @@ const { colors, n } = nc.label(labels, [height, width]);
 dimensions from two up. Options are the Python keywords in camel case, for
 example `softConn` or `expandMode`, with the same defaults.
 
+Separate pieces of a label are separate cells and can get different colors.
+`{ split: false }` keeps one color per label, and `splitLabels` returns the
+pieces with the label each came from.
+
 For a movie or a stack of widely spaced planes, `label(movie, [frames, height,
 width], { expandExcludeAxes: 0 })` grows labels within each frame only, and
 `expandAxes: [1, 2]` says the same. `expandLabels` and `expandWithDistance` call
@@ -29,6 +33,7 @@ these `excludeAxes` and `axes`.
 |---|---|
 | `label`, `prepareLabels`, `colorGraph` | colors for an image, repeated colorings of one image, colors for a graph |
 | `connect` | pairs of neighboring labels |
+| `splitLabels` | the separate pieces of each label |
 | `formatLabels`, `expandLabels`, `connectedComponents`, `regionprops`, `deleteSpurs` | the image tools of the same names in Python |
 | `expandWithDistance`, `classDistance`, `labelDistances` | distances between labels |
 | `twoHop`, `symmetricGraph`, `anneal` | graph helpers |
@@ -81,7 +86,8 @@ const { colors, colorsByLabel } = await gpu.label(labelBuffer, { n: 6, previous 
 `labelBuffer` holds one u32 per pixel, with 0 for background. `colors` is a
 buffer with one u32 per label, so a shader reads `colors[labels[pixel]]`. The
 image never leaves the GPU: only the list of touching pairs does. The result is
-the one `nc.label` gives. This path covers 2D images with the default options.
+the one `nc.label` gives with `{ split: false }`: a label in several pieces keeps
+one color. This path covers 2D images, with the other options at their defaults.
 
 ## Simulations and time series
 

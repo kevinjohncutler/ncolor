@@ -12,7 +12,7 @@ export type Pairs = Int32Array | Uint32Array | NestedNumbers;
 export interface ColorOptions {
   /** Colors to aim for, 1 to 255. Grows when the image needs more. Default 4. */
   n?: number;
-  /** How many times ``n`` may grow. */
+  /** 1 allows no more colors than ``n`` or a clique needs. Anything larger allows as many as necessary. */
   maxDepth?: number;
 }
 export interface OutputOptions {
@@ -61,23 +61,29 @@ export interface LabelOptions extends ColorOptions, OutputOptions, ContactOption
 export interface Coloring {
   /** Colors used. */
   n: number;
-  /** Neighbors sharing a color. Not 0 when the search ran out of attempts. */
+  /** Neighbors sharing a color. Not 0 when ``maxDepth`` is 1 and more colors are needed, or above 255 colors. */
   nConflicts: number;
   /** Nearly touching cells sharing a color. */
   nSoftViolations: number;
-  /** Color of each cell by compact number 1..N. Entry 0 is 0. */
+  /**
+   * Color of each cell by compact number 1..N. Entry 0 is 0. Further pieces of a
+   * label are cells of their own, numbered after the labels as in ``splitLabels``,
+   * unless ``split`` is false or the call goes by label (``trackLabels``,
+   * ``previous``, explicit edges, or no image).
+   */
   lut: Uint8Array;
 }
 export interface ImageColoring extends Coloring { colors: Uint8Array }
 export interface TrackedColoring extends Coloring {
-  /** The image's own label for each compact number. Entry 0 is 0. */
-  labels: Int32Array;
+  /** The image's own label for each compact number. Entry 0 is 0. Rounded beyond 2^53. */
+  labels: Float64Array;
   /** Color by the image's own label. */
   colorsByLabel: Uint8Array;
 }
 
 export interface PreparedLabels {
   readonly shape: number[];
+  /** Cells to color. Separate pieces of a label count, unless ``split`` is false. */
   readonly nLabels: number;
   color(options?: ColorOptions & OutputOptions & { deTable?: ArrayLike<number> }): ImageColoring;
   /** Release the snapshot's memory. */
@@ -118,6 +124,7 @@ export interface Ncolor {
   expandWithDistance(labels: Image, shape?: Shape, options?: Growth): { labels: Int32Array; distance: Float64Array };
   connectedComponents(image: Image, shape?: Shape, options?: { conn?: number; perLabel?: boolean; out?: Int32Array }):
     { labels: Int32Array; n: number; sourceLabels?: Int32Array };
+  /** ``sourceLabels`` holds the label of each piece, rounded beyond 2^53. */
   splitLabels(labels: Image, shape?: Shape, options?: { wrap?: boolean; out?: Int32Array }):
     { pieces: Int32Array; n: number; sourceLabels: Float64Array };
   regionprops(labels: Image, shape?: Shape, options?: { nLabels?: number }): {

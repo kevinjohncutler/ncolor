@@ -104,7 +104,11 @@ NCOLOR_API const void* ncolor_result(ncolor_engine* e, const char* name, int* dt
 /*
  * Color a label image. ``out`` takes one byte per pixel, or NULL to compute
  * only the tables. Returns the number of colors used. Results:
- *   "lut"              color of each cell by compact number 1..N; entry 0 is 0
+ *   "lut"              color of each cell by compact number 1..N; entry 0 is 0.
+ *                      Further pieces of a label are cells of their own, numbered
+ *                      after the labels, as in ncolor_split_labels. Labels stay
+ *                      whole if "split" is 0, ``out`` is NULL, or the call has
+ *                      edges, "track_labels", or "previous"
  *   "labels"           the image's own label for each of those numbers *
  *   "colors_by_label"  color by the image's own label *
  *   "soft_pairs"       soft contacts found, as pairs of compact numbers
@@ -114,7 +118,10 @@ NCOLOR_API const void* ncolor_result(ncolor_engine* e, const char* name, int* dt
 NCOLOR_API int ncolor_label(ncolor_engine* e, const void* labels, int dtype, int ndim, const int64_t* shape,
                             const ncolor_options* o, uint8_t* out);
 
-/* Do the image work once, then color as often as needed. Returns NULL on failure. */
+/*
+ * Do the image work once, then color as often as needed. Returns NULL on failure.
+ * Separate pieces of a label count as cells, also in "lut", unless "split" is 0.
+ */
 NCOLOR_API ncolor_prepared* ncolor_prepare(ncolor_engine* e, const void* labels, int dtype, int ndim,
                                            const int64_t* shape, const ncolor_options* o);
 NCOLOR_API void ncolor_prepared_free(ncolor_prepared* p);

@@ -703,13 +703,18 @@ inline void build_soft_csr(
 // in which none do, as if they were hard edges. With this many colors there may
 // be none, or none that is quick to find; then the coloring stays as it was.
 // soft_local_search improves the rest, without giving up what was found.
+// ``corners`` false skips that step, which starts over: a coloring that was
+// chosen for contrast, or kept from an earlier image, only gets small changes.
 // Returns the number of soft edges left with one color at both ends.
 inline double settle_soft_edges(
     std::vector<uint8_t>& colors, int32_t N,
     const std::vector<int32_t>& hard_indptr, const std::vector<int32_t>& hard_indices,
     const std::vector<int32_t>& soft_indptr, const std::vector<int32_t>& soft_indices,
-    const std::vector<float>& soft_weights, int n_colors, ForkJoinPool& pool)
+    const std::vector<float>& soft_weights, int n_colors, ForkJoinPool& pool, bool corners = true)
 {
+    if (!corners)
+        return soft_local_search(colors.data(), N, hard_indptr.data(), hard_indices.data(),
+                                 soft_indptr.data(), soft_indices.data(), soft_weights.data(), n_colors);
     // The hard graph with the corner pairs added, neighbors in ascending order:
     // the search follows it, and the soft edges come in any order.
     std::vector<int32_t> ip{0}, ix, mark(static_cast<size_t>(N), -1);

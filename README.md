@@ -5,7 +5,7 @@
 
 # ncolor <img src="https://github.com/kevinjohncutler/ncolor/blob/main/logo.png?raw=true" width="400" title="bacteria" alt="bacteria" align="right" vspace = "0">
 
-Fast remapping of instance labels `1,2,3,...,M` to a smaller set of repeating, disjoint labels `1,2,...,N`. The [four color theorem](https://en.wikipedia.org/wiki/Four_color_theorem) guarantees `N <= 4` for planar adjacency graphs. Raster contacts can produce nonplanar graphs. The picker will fall back to `N = 5` if a 4-coloring cannot be found within the time budget. Also works for 3D labels (`< 8` typically) and higher dimensions.
+Fast remapping of instance labels `1,2,3,...,M` to a smaller set of repeating, disjoint labels `1,2,...,N`. The [four color theorem](https://en.wikipedia.org/wiki/Four_color_theorem) guarantees `N <= 4` for planar adjacency graphs. Raster contacts can produce nonplanar graphs. The search falls back to `N = 5` when it finds no 4-coloring. Also works for 3D labels (`< 8` typically) and higher dimensions.
 
 ## Install
 

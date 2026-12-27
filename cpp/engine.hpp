@@ -999,7 +999,7 @@ struct PreparedRaster {
 // package's defaults: bindings take them from this struct, never restate them.
 struct LabelOptions {
     int n_colors = 4;              // color target; grows when the graph needs more
-    int max_depth = 30;            // how many times it may grow
+    int max_depth = 30;            // 1: no more than n or a clique needs; above: as many as needed
     int rand_period = 10;
     int conn = 1;                  // hard adjacency: 1 (faces) to ndim (corners)
     int p = 2;                     // expansion metric: 1 (L1) or 2 (L2)
@@ -1217,7 +1217,8 @@ public:
                 colors_, last_n_conflicts_, pool_->pool);
             if (!prepared.soft_indices.empty()) {
                 n_soft_violations_last_ = settle_soft_edges(colors_, N, prepared.indptr, prepared.indices,
-                    prepared.soft_indptr, prepared.soft_indices, prepared.soft_weights, std::max(used, n_colors), pool_->pool);
+                    prepared.soft_indptr, prepared.soft_indices, prepared.soft_weights,
+                    prepared.weight_objective ? used : std::max(used, n_colors), pool_->pool, prepared.weight_objective == 0);
                 used = densify_colors(colors_, N);
             }
         }
@@ -1392,12 +1393,11 @@ private:
 
     // Improve colors_ on the soft graph, with all the colors asked for. Kept
     // colors only move where that helps at once, so they never start over.
-    double settle_soft_(int32_t N, int n_used, int n_colors, bool kept) {
-        const int k = std::max(n_used, n_colors);
-        if (kept) return soft_local_search(colors_.data(), N, indptr_.data(), indices_.data(),
-                                           soft_indptr_.data(), soft_indices_.data(), soft_weights_.data(), k);
+    // Neither do weighted ones, which also stay with the colors they use.
+    double settle_soft_(int32_t N, int n_used, int n_colors, bool kept, bool weighted = false) {
         return settle_soft_edges(colors_, N, indptr_, indices_, soft_indptr_, soft_indices_, soft_weights_,
-                                 k, pool_->pool);
+                                 weighted && !kept ? n_used : std::max(n_used, n_colors), pool_->pool,
+                                 !kept && !weighted);
     }
 
     // Fill colors_ from ``previous`` and repair it. False if that failed.
@@ -2002,7 +2002,7 @@ private:
                     N, soft_indptr_.data(), soft_indices_.data(),
                     soft_weights_);
                 stage("soft_weights");
-                if (!prepared) n_soft_violations_last_ = settle_soft_(N, n_used, n_colors, kept);
+                if (!prepared) n_soft_violations_last_ = settle_soft_(N, n_used, n_colors, kept, wobj != 0);
                 stage("soft_search");
                 // The soft search may have vacated a color; keep the
                 // reported count and the pixel values in step. Kept colors

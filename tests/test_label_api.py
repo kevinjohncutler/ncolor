@@ -206,6 +206,27 @@ def test_label_wrap_output_differs_from_non_wrap():
         "wrap=True produced an identical coloring — toroidal path may be no-op"
 
 
+@pytest.mark.parametrize("prepare", [False, True])
+@pytest.mark.parametrize("n", [5, 6, 8])
+def test_weight_objective_sets_the_contrast(n, prepare):
+    """With all other options at their defaults, neighbors differ more or less as asked."""
+    m = cells((200, 200), 250, (9, 14))
+    table = np.abs(np.subtract.outer(np.arange(n + 1.0), np.arange(n + 1.0)))
+    lo, hi = ncolor.connect(ncolor.expand_labels(m)).T
+
+    def contrast(objective):
+        options = dict(weight_objective=objective, weight_mode="count")
+        if prepare:
+            lut = ncolor.prepare_labels(m, **options).color(n=n, de_table=table, return_lut=True)
+        else:
+            lut = ncolor.label(m, n=n, de_table=table, return_lut=True, **options)
+        assert (lut[lo] != lut[hi]).all()
+        return table[lut[lo], lut[hi]].mean()
+
+    least, most = contrast(-1), contrast(1)
+    assert most > least + 0.2
+
+
 @pytest.mark.parametrize("p", [1, 2])
 def test_expand_labels_wrap_changes_extent(p):
     """expand_labels(wrap=True) should fully label every pixel (same as the

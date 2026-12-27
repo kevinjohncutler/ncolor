@@ -59,11 +59,13 @@ def split_labels(labels, wrap=False, _engine=None):
     Returns ``pieces``, an int32 image numbered 1..N with background 0, and
     ``source``, the label of each piece by number. The first piece of every
     label comes first, in ascending label order, and further pieces follow.
-    ``source[0]`` is 0. Pixels that meet only at a corner are one piece.
+    ``source[0]`` is 0. It is uint64 for uint64 labels, and int64 for others. Pixels that meet only at a corner are one piece.
     ``wrap=True`` also joins pieces across opposite image edges.
     """
     with _use(_engine) as engine:
-        return engine._expand.split_labels(labels, wrap=bool(wrap))
+        pieces, source = engine._expand.split_labels(labels, wrap=bool(wrap))
+    # The engine hands every label over as 64 bits; only uint64 reads them another way.
+    return pieces, source.astype(np.uint64) if np.asarray(labels).dtype == np.uint64 else source
 
 
 def delete_spurs(arr, hole_threshold=5, *, mode="cardinal",
