@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import ncolor
+from images import cells
 
 
 def _two_circle_2d():
@@ -168,15 +169,8 @@ def test_init_unknown_attribute_raises():
 
 
 def _circles_2d_dense(seed=0, H=128, W=128, n=20):
-    """Random circles to populate a colony — useful for testing wrap effects."""
-    rng = np.random.default_rng(seed)
-    m = np.zeros((H, W), dtype=np.int32)
-    for i in range(1, n + 1):
-        cy, cx = rng.integers(20, H - 20), rng.integers(20, W - 20)
-        r = int(rng.integers(4, 10))
-        yy, xx = np.ogrid[:H, :W]
-        m[(yy - cy) ** 2 + (xx - cx) ** 2 <= r * r] = i
-    return m
+    """A colony of round cells, away from the border."""
+    return np.pad(cells((H - 30, W - 30), n, (4, 10), seed), 15)
 
 
 @pytest.mark.parametrize("p", [1, 2])

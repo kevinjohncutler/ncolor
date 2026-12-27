@@ -11,6 +11,7 @@ import pytest
 
 import ncolor
 from ncolor._backend import ExpandEngine, Solver
+from images import scatter, whole
 from interface_cases import cells
 
 SHAPES = [(23, 31), (7, 18, 21), (1, 9, 1, 14), (4, 5, 11, 12), (3, 6, 2, 5, 4)]
@@ -21,16 +22,15 @@ def subsets(ndim):
 
 
 def seeds(shape, seed=0, density=0.06):
-    """Scattered seeds and small blocks, with some slices left empty."""
+    """Scattered cells of one pixel and small blocks, with some slices left empty."""
     rng = np.random.default_rng(seed)
-    image = rng.integers(1, 40, shape) * (rng.random(shape) < density)
-    for _ in range(6):
-        at = tuple(slice(i := int(rng.integers(0, n)), i + 3) for n in shape)
-        image[at] = rng.integers(1, 40)
+    image = scatter(shape, density, seed)
+    for label in range(int(image.max()) + 1, int(image.max()) + 7):
+        image[tuple(slice(i := int(rng.integers(0, n)), i + 3) for n in shape)] = label
     for axis, n in enumerate(shape):
         if n > 2:
             image[(slice(None),) * axis + (int(rng.integers(n)),)] = 0
-    return image.astype(np.int32)
+    return whole(image)
 
 
 def by_slice(image, excluded, run):
@@ -43,8 +43,8 @@ def by_slice(image, excluded, run):
         found = run(np.ascontiguousarray(image[tuple(at)]))
         if out is None:
             out = tuple(np.empty(image.shape, f.dtype) for f in found)
-        for whole, part in zip(out, found):
-            whole[tuple(at)] = part.reshape(whole[tuple(at)].shape)   # a pixel comes back as (1,)
+        for full, part in zip(out, found):
+            full[tuple(at)] = part.reshape(full[tuple(at)].shape)   # a pixel comes back as (1,)
     return out
 
 
@@ -73,7 +73,7 @@ def test_equals_expanding_each_slice(shape, p, wrap, threads):
 @pytest.mark.parametrize("excluded", [(0,), (1,), (2,), (0, 2)])
 def test_large_cells(excluded, mode):
     """Big enough to split between threads, with real cells for cleanup to work on."""
-    image = cells((40, 52, 60), 90, 1, gap=3)
+    image = whole(cells((40, 52, 60), 90, 1, gap=3))
     engine = ncolor.Engine(n_threads=4)
     want, = by_slice(image, excluded, lambda s: (engine.expand_labels(s, mode=mode),))
     np.testing.assert_array_equal(engine.expand_labels(image, mode=mode, exclude_axes=excluded), want)
@@ -147,7 +147,10 @@ def test_empty_images():
 
 
 def movie(frames=9, seed=0):
-    """Cells that drift from frame to frame, with room between them and one empty frame."""
+    """Cells that drift from frame to frame, with room between them.
+
+    The empty frame leaves every cell in two pieces: before it, and after it.
+    """
     rng = np.random.default_rng(seed)
     points = rng.uniform(0, 48, (30, 2))
     grid = np.stack(np.meshgrid(np.arange(48), np.arange(48), indexing="ij"), -1)[..., None, :]

@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 import ncolor
+from images import cells
 
 
 def _two_cells():
@@ -34,12 +35,7 @@ def _grid(side=64, step=8, size=6):
 
 
 def _blobs_3d(d=48):
-    rng = np.random.default_rng(0)
-    m = np.zeros((d, d, d), np.int32)
-    for lab in range(1, 40):
-        c = rng.integers(4, d - 4, size=3)
-        m[c[0] - 3:c[0] + 3, c[1] - 3:c[1] + 3, c[2] - 3:c[2] + 3] = lab
-    return m
+    return cells((d, d, d), 39, (3, 4))
 
 
 _KWARGS = [

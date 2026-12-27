@@ -10,6 +10,7 @@ Outputs are checked for validity, not equality with a serial run: the
 picker races time-budgeted searches, so two serial ``label`` calls on a
 large enough input can legitimately return different valid colorings.
 """
+import os
 import subprocess
 import sys
 import textwrap
@@ -23,16 +24,11 @@ _STRESS = textwrap.dedent(
     import sys, threading
     import numpy as np
     import ncolor
-
-    def make(seed, n=640, k=400):
-        rng = np.random.default_rng(seed)
-        a = np.zeros((n, n), np.int32)
-        for i, (y, x) in enumerate(zip(rng.integers(0, n, k), rng.integers(0, n, k)), 1):
-            a[max(0, y - 6):y + 6, max(0, x - 6):x + 6] = i
-        return a
+    sys.path.insert(0, sys.argv[1])
+    from images import cells
 
     THREADS, REPS = 4, 6
-    segs = [make(t) for t in range(THREADS)]
+    segs = [cells((640, 640), 400, (6, 8), t) for t in range(THREADS)]
     ref_expand = [np.asarray(ncolor.expand_labels(s)) for s in segs]
     ref_format = [np.asarray(ncolor.format_labels(s * 3)) for s in segs]
     errs = []
@@ -65,7 +61,7 @@ _STRESS = textwrap.dedent(
 
 
 def test_concurrent_engine_calls_neither_crash_nor_corrupt():
-    proc = subprocess.run([sys.executable, "-c", _STRESS],
+    proc = subprocess.run([sys.executable, "-c", _STRESS, os.path.dirname(__file__)],
                           capture_output=True, timeout=300)
     assert proc.returncode == 0, (
         f"returncode={proc.returncode} (negative => killed by a signal)\n"

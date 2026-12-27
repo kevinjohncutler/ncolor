@@ -12,8 +12,8 @@ const random = (seed) => () => {
   return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
 };
 
-/** Test images: name, [height, width], labels. */
-export function* images() {
+/** Test images: name, [height, width], labels. `nc` is an engine. */
+export function* images(nc) {
   const make = (seed, height, width, fill) => {
     const r = random(seed), out = new Int32Array(height * width);
     fill(out, r, height, width);
@@ -22,23 +22,33 @@ export function* images() {
   const seeds = (count) => (out, r) => {
     for (let i = 1; i <= count; i++) out[Math.floor(r() * out.length)] = i;
   };
+  // Round cells. A pixel goes to the cell it is deepest inside of, so none is cut in two.
   const disks = (count, radius) => (out, r, h, w) => {
+    const best = new Float64Array(out.length);
     for (let i = 1; i <= count; i++) {
       const cy = r() * h, cx = r() * w, s = radius * (0.5 + r());
       for (let y = Math.max(0, Math.ceil(cy - s)); y < Math.min(h, cy + s); y++)
         for (let x = Math.max(0, Math.ceil(cx - s)); x < Math.min(w, cx + s); x++)
-          if ((y - cy) ** 2 + (x - cx) ** 2 < s * s) out[y * w + x] = i;
+        {
+          const at = y * w + x, depth = s * s - (y - cy) ** 2 - (x - cx) ** 2;
+          if (depth > best[at]) { best[at] = depth; out[at] = i; }
+        }
     }
+    // The tip of a thin cell can come off when drawn in pixels.
+    const { pieces } = nc.splitLabels(out, [h, w]);
+    const present = new Set(out).size - (out.includes(0) ? 1 : 0);
+    for (let i = 0; i < out.length; i++) if (pieces[i] > present) out[i] = 0;
   };
+  // Every pixel by itself, with labels in as many pieces as there can be.
   const noise = (labels, density) => (out, r) => {
     for (let i = 0; i < out.length; i++) if (r() < density) out[i] = 1 + Math.floor(r() * labels);
   };
-  // One-pixel lines, which leave long spurs and bridges to clear.
+  // One-pixel lines, which leave long spurs and bridges to clear. A line ends where it meets another.
   const lines = (count) => (out, r, h, w) => {
     for (let i = 1; i <= count; i++) {
       let y = Math.floor(r() * h), x = Math.floor(r() * w);
       const [dy, dx] = [[0, 1], [1, 0], [1, 1], [1, -1]][Math.floor(r() * 4)];
-      for (let k = r() * 0.8 * Math.min(h, w); k > 0 && y >= 0 && y < h && x >= 0 && x < w; k--, y += dy, x += dx)
+      for (let k = r() * 0.8 * Math.min(h, w); k > 0 && y >= 0 && y < h && x >= 0 && x < w && !out[y * w + x]; k--, y += dy, x += dx)
         out[y * w + x] = i;
     }
   };
@@ -46,12 +56,22 @@ export function* images() {
     fill(out, r, h, w);
     for (let i = 0; i < out.length; i++) out[i] *= factor;
   };
+  // The two ways a label gets several pieces: cells that share it, and gaps through a cell.
+  const shared = (fill, labels) => (out, r, h, w) => {
+    fill(out, r, h, w);
+    for (let i = 0; i < out.length; i++) if (out[i]) out[i] = 1 + out[i] % labels;
+  };
+  const gaps = (fill) => (out, r, h, w) => {
+    fill(out, r, h, w);
+    for (let y = 3; y < h; y += 7) out.fill(0, y * w, (y + 1) * w);
+  };
   const shapes = [[1, 1], [1, 17], [23, 1], [2, 2], [2, 31], [3, 3], [5, 64], [64, 5], [33, 47], [65, 129], [200, 150]];
   let seed = 0;
   for (const [h, w] of shapes) {
     const px = h * w;
     for (const [name, fill] of [['points', seeds(Math.ceil(px / 40))], ['few points', seeds(3)],
-        ['disks', disks(Math.ceil(px / 90), 5)], ['noise', noise(6, 0.5)], ['full noise', noise(1e5, 1)],
+        ['disks', disks(Math.ceil(px / 90), 5)], ['shared labels', shared(disks(Math.ceil(px / 90), 5), 6)],
+        ['gaps', gaps(disks(Math.ceil(px / 90), 5))], ['noise', noise(6, 0.5)], ['shuffled pixels', (out) => { for (let i = 0; i < out.length; i++) out[i] = 1 + (i + 1) * 48271 % 99991; }],
         ['lines', lines(Math.ceil(px / 150) + 1)], ['spread labels', spread(seeds(Math.ceil(px / 60)), 1009)]])
       yield [name, ...make(++seed, h, w, fill)];
   }
@@ -90,7 +110,7 @@ export async function run(log) {
   let failed = 0, count = 0, gpuErrors = 0;
   device.addEventListener('uncapturederror', (e) => { gpuErrors++; log(`GPU ERROR ${e.error.message}`); });
   const nc = await createNcolor({ threads: 1 });
-  for (const [name, shape, labels] of images()) {
+  for (const [name, shape, labels] of images(nc)) {
     const gpu = createGpuLabeler(nc, device, shape);
     for (const n of [4, 6]) {
       const want = nc.label(labels, shape, { n, trackLabels: true });

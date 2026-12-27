@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 import ncolor
+from images import scatter, share_labels
 
 
 def _clean_reference(image, p, wrap):
@@ -106,14 +107,14 @@ def _clean_reference(image, p, wrap):
 
 
 @pytest.mark.parametrize('ndim', [2, 3, 4])
+@pytest.mark.parametrize('shared', [False, True])
 @pytest.mark.parametrize('seed', [0, 1, 2])
 @pytest.mark.parametrize('p', [1, 2])
 @pytest.mark.parametrize('wrap', [False, True])
-def test_clean_matches_scalar_reference(ndim, seed, p, wrap):
-    rng = np.random.default_rng(seed)
-    shape = (5,) * ndim
-    labels = np.where(rng.random(shape) < .1,
-                      rng.integers(1, 5, size=shape), 0).astype(np.int32)
+def test_clean_matches_scalar_reference(ndim, seed, p, wrap, shared):
+    labels = scatter((5,) * ndim, .1, seed)
+    if shared:
+        labels = share_labels(labels, 4, seed)
     expected = _clean_reference(labels, p, wrap)
     actual = ncolor.expand_labels(labels, p=p, mode='clean', wrap=wrap)
     np.testing.assert_array_equal(actual, expected)
@@ -122,10 +123,7 @@ def test_clean_matches_scalar_reference(ndim, seed, p, wrap):
 @pytest.mark.parametrize('p', [1, 2])
 @pytest.mark.parametrize('wrap', [False, True])
 def test_clean_parallel_matches_serial_with_barriers(p, wrap):
-    rng = np.random.default_rng(105)
-    shape = (6, 7, 8, 9)
-    labels = np.where(rng.random(shape) < .06,
-                      rng.integers(1, 12, size=shape), 0).astype(np.int32)
+    labels = scatter((6, 7, 8, 9), .06, 105)
     serial = ncolor.Engine(n_threads=1).expand_labels(labels, p=p, mode='clean', wrap=wrap)
     parallel_engine = ncolor.Engine(n_threads=4)
     for _ in range(3):

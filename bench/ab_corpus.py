@@ -13,30 +13,8 @@ from pathlib import Path
 import numpy as np
 
 REPO = Path(__file__).resolve().parent.parent
-
-
-def boxes(shape, n, seed, rmin, rmax):
-    rng = np.random.default_rng(seed)
-    m = np.zeros(shape, np.int32)
-    lo = min(shape)
-    centers = rng.integers(rmax, max(rmax + 1, lo - rmax), size=(n, len(shape)))
-    radii = rng.integers(rmin, rmax, size=n)
-    for i, (c, r) in enumerate(zip(centers, radii), 1):
-        sl = tuple(slice(max(0, x - r), x + r) for x in c)
-        m[sl] = i
-    return m
-
-
-def disks(H, n, seed):
-    """Round cells: the shape real segmentations actually have."""
-    rng = np.random.default_rng(seed)
-    m = np.zeros((H, H), np.int32)
-    yy, xx = np.ogrid[:H, :H]
-    for i, (cy, cx, r) in enumerate(
-            zip(rng.integers(0, H, n), rng.integers(0, H, n),
-                rng.integers(max(3, H // 120), max(6, H // 40), n)), 1):
-        m[(yy - cy) ** 2 + (xx - cx) ** 2 <= r * r] = i
-    return m
+sys.path.insert(0, str(REPO / "tests"))
+from images import cells  # noqa: E402
 
 
 def voronoi(H, n, seed):
@@ -65,17 +43,17 @@ def voronoi3d(H, n, seed):
 
 def filaments(H, n, seed):
     """Long thin objects, as bacteria or neurites: high perimeter per
-    area, so many adjacencies per cell."""
+    area, so many adjacencies per cell. One ends where it meets another."""
     rng = np.random.default_rng(seed)
     m = np.zeros((H, H), np.int32)
     for i in range(1, n + 1):
         y, x = rng.integers(0, H, 2)
         L, w = rng.integers(H // 10, H // 4), rng.integers(1, 4)
-        if rng.random() < 0.5:
-            m[y:y + w, x:x + L] = i
-        else:
-            m[y:y + L, x:x + w] = i
-    return m
+        turned = m if rng.random() < 0.5 else m.T
+        path = turned[y:y + w, x:x + L]
+        met = path.any(axis=0)
+        path[:, :np.argmax(met) if met.any() else None] = i
+    return np.searchsorted(np.unique(m), m).astype(np.int32)
 
 
 def tiles(H, block):
@@ -95,18 +73,14 @@ def tiles(H, block):
 
 
 def sparse(H, n, seed, frac=0.02):
-    rng = np.random.default_rng(seed)
-    m = np.zeros((H, H), np.int32)
     r = max(2, int(np.sqrt(frac * H * H / max(1, n) / np.pi)))
-    for i, (cy, cx) in enumerate(zip(rng.integers(0, H, n), rng.integers(0, H, n)), 1):
-        m[max(0, cy - r):cy + r, max(0, cx - r):cx + r] = i
-    return m
+    return cells((H, H), n, (r, r), seed)
 
 
 def wide_ids(H, n, seed):
     """Labels that are not 1..N: format_labels has to compact them."""
     rng = np.random.default_rng(seed)
-    base = boxes((H, H), n, seed, 4, max(6, H // 40))
+    base = cells((H, H), n, (4, max(6, H // 40)), seed)
     ids = rng.choice(np.arange(1, 2 ** 20), size=int(base.max()) + 1, replace=False)
     ids[0] = 0
     return ids[base].astype(np.int32)
@@ -115,23 +89,23 @@ def wide_ids(H, n, seed):
 def build():
     c = {}
     for s in (0, 1, 2):                       # several draws of the same kind
-        c[f"boxes2d_1024_s{s}"] = boxes((1024, 1024), 130, s, 8, 34)
-    c["boxes2d_512"] = boxes((512, 512), 40, 0, 6, 20)
-    c["boxes2d_2048"] = boxes((2048, 2048), 520, 0, 12, 68)
-    c["boxes2d_4096"] = boxes((4096, 4096), 2100, 0, 16, 136)
-    c["aniso_512x4096"] = boxes((512, 4096), 260, 0, 8, 34)
-    c["disks_1024"] = disks(1024, 600, 0)
-    c["disks_2048"] = disks(2048, 2400, 1)
+        c[f"cells2d_1024_s{s}"] = cells((1024, 1024), 130, (8, 34), s)
+    c["cells2d_512"] = cells((512, 512), 40, (6, 20), 0)
+    c["cells2d_2048"] = cells((2048, 2048), 520, (12, 68), 0)
+    c["cells2d_4096"] = cells((4096, 4096), 2100, (16, 136), 0)
+    c["aniso_512x4096"] = cells((512, 4096), 260, (8, 34), 0)
+    c["mixed_1024"] = cells((1024, 1024), 600, (8, 25), 0)
+    c["mixed_2048"] = cells((2048, 2048), 2400, (17, 51), 1)
     c["voronoi_512"] = voronoi(512, 400, 0)
     c["voronoi_1024"] = voronoi(1024, 1200, 1)
     c["filaments_1024"] = filaments(1024, 700, 0)
     c["tiles_1024_b4"] = tiles(1024, 4)          # 65536 cells, 4-colorable
     c["sparse_2048"] = sparse(2048, 900, 0)
-    c["many_labels_1024"] = disks(1024, 9000, 2)
+    c["many_labels_1024"] = cells((1024, 1024), 9000, (8, 25), 2)
     c["wide_ids_1024"] = wide_ids(1024, 500, 0)
-    c["boxes3d_64"] = boxes((64,) * 3, 120, 0, 3, 8)
-    c["boxes3d_128"] = boxes((128,) * 3, 700, 0, 3, 10)
-    c["boxes3d_192"] = boxes((192,) * 3, 1800, 1, 3, 12)
+    c["cells3d_64"] = cells((64,) * 3, 120, (3, 8), 0)
+    c["cells3d_128"] = cells((128,) * 3, 700, (3, 10), 0)
+    c["cells3d_192"] = cells((192,) * 3, 1800, (3, 12), 1)
     c["voronoi3d_128"] = voronoi3d(128, 2700, 0)
     c["voronoi3d_192"] = voronoi3d(192, 10900, 1)
     fx = REPO / "test_files" / "synthetic_800.npz"

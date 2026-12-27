@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 import ncolor
+from images import cells
 from ncolor._backend import _impl
 
 
@@ -163,7 +164,7 @@ def test_random_graph_and_raster_conflict_counts_match_edges():
         assert conflicts == np.count_nonzero(colors[pairs[:, 0]] == colors[pairs[:, 1]])
         assert used == len(np.unique(colors)) and colors.min() > 0
         shape = (int(rng.integers(2, 5)),) * int(rng.integers(2, 5))
-        image = ncolor.format_labels(rng.integers(0, 7, shape, dtype=np.int32))
+        image = cells(shape, 20, (.7, 2), rng)
         conn = int(rng.integers(1, len(shape) + 1))
         wrap = bool(rng.integers(2))
         lut, _, conflicts = engine.label(image, expand=False, conn=conn, wrap=wrap,

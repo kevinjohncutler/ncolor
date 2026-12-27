@@ -3,6 +3,7 @@ import numpy as np
 import pytest
 
 import ncolor
+from images import scatter
 
 
 def clashes(image, colors, corners=False):
@@ -46,8 +47,7 @@ def test_thin_cells_that_touch_differ(expand):
 
 @pytest.mark.parametrize('p', [1, 2])
 def test_clean_expansion_keeps_every_given_pixel(p):
-    rng = np.random.default_rng(1)
     for shape in [(50, 40), (12, 13, 14)]:
-        image = np.where(rng.random(shape) < 0.2, rng.integers(1, 200, shape), 0)
+        image = scatter(shape, 0.2, 1)
         grown = ncolor.expand_labels(image, mode='clean', p=p)
         assert np.array_equal(grown[image > 0], image[image > 0])

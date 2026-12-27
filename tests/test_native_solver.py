@@ -12,6 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from ncolor import _backend as nc
+from images import cells  # noqa: E402
 from ncolor._backend import _smt
 
 
@@ -105,14 +106,7 @@ def test_calibrate_returns_int_in_range():
 # --- end-to-end labeling correctness ----------------------------------------
 
 def _make_mask(H=128, n_circles=12, seed=0):
-    rng = np.random.default_rng(seed)
-    mask = np.zeros((H, H), dtype=np.int32)
-    for i in range(1, n_circles + 1):
-        cy, cx = rng.integers(15, H - 15), rng.integers(15, H - 15)
-        r = int(rng.integers(5, max(8, H // 16)))
-        yy, xx = np.ogrid[:H, :H]
-        mask[(yy - cy) ** 2 + (xx - cx) ** 2 <= r * r] = i
-    return mask
+    return np.pad(cells((H - 20, H - 20), n_circles, (5, max(8, H // 16)), seed), 10)
 
 
 def test_label_returns_uint8_and_count():
@@ -155,16 +149,7 @@ def test_label_invariant_across_thread_counts():
 # --- ND support: 2D conn∈{1,2}, 3D conn∈{1,2,3} ---------------------------
 
 def _make_3d_mask(D=32, n_blobs=20, seed=0):
-    rng = np.random.default_rng(seed)
-    mask = np.zeros((D, D, D), dtype=np.int32)
-    for i in range(1, n_blobs + 1):
-        cz = rng.integers(4, D - 4)
-        cy = rng.integers(4, D - 4)
-        cx = rng.integers(4, D - 4)
-        r = int(rng.integers(2, max(3, D // 6)))
-        zz, yy, xx = np.ogrid[:D, :D, :D]
-        mask[(zz - cz) ** 2 + (yy - cy) ** 2 + (xx - cx) ** 2 <= r * r] = i
-    return mask
+    return cells((D, D, D), n_blobs, (2, max(3, D // 6)), seed)
 
 
 def _coloring_is_valid(mask, colored, conn):

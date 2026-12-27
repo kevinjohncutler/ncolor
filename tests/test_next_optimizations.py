@@ -3,6 +3,7 @@ import numpy as np
 import pytest
 
 import ncolor
+from images import cells, share_labels
 from ncolor._backend import _impl
 
 
@@ -38,9 +39,11 @@ def test_thin_partition_diagonals_cross_both_cut_directions(conn):
 @pytest.mark.parametrize('shape', [(31, 37), (5, 7, 9), (1, 1, 37), (0, 4)])
 @pytest.mark.parametrize('mode', ['standard', 'clean'])
 @pytest.mark.parametrize('wrap', [False, True])
-def test_prepared_matches_label(shape, mode, wrap):
-    rng = np.random.default_rng(303)
-    image = rng.integers(0, 7, shape, dtype=np.int32)
+@pytest.mark.parametrize('shared', [False, True])
+def test_prepared_matches_label(shape, mode, wrap, shared):
+    image = cells(shape, max(5, int(np.prod(shape)) // 12), (1, 4), 303)
+    if shared:
+        image = share_labels(image, 6)
     engine = ncolor.Engine(n_threads=2)
     options = dict(expand_mode=mode, wrap=wrap)
     prepared = engine.prepare_labels(image, **options)
@@ -148,8 +151,7 @@ def test_narrow_input_pipeline_preserves_background(dtype):
     dict(clean_mask=True, first_seen=True, p=1),
 ])
 def test_prepared_reuses_exact_topology(options):
-    rng = np.random.default_rng(741)
-    image = rng.integers(0, 9, (5, 7, 9), dtype=np.int32)
+    image = cells((5, 7, 9), 30, (1, 3), 741)
     engine = ncolor.Engine(n_threads=2)
     edges = np.array([[1, 3], [2, 6]], np.int32)
     prepared = engine.prepare_labels(image, extra_edges=edges, **options)

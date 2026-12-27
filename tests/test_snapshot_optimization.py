@@ -3,6 +3,7 @@ import numpy as np
 import pytest
 
 import ncolor
+from images import scatter
 
 
 @pytest.mark.parametrize('shape', [(0, 4), (1, 128), (512, 512), (1, 32, 16, 17)])
@@ -57,12 +58,10 @@ def test_snapshot_density_boundary_and_partial_blocks(shape, delta, clustered):
 @pytest.mark.parametrize('wrap', [False, True])
 @pytest.mark.parametrize('shape', [(64, 128), (65, 128), (16, 16, 32), (1, 64, 128)])
 def test_small_threaded_envelopes_preserve_labels(shape, mode, wrap):
-    rng = np.random.default_rng(729)
     serial = ncolor.Engine(n_threads=1)
     parallel = ncolor.Engine(n_threads=4)
     for fraction in (.005, .2):
-        image = np.where(rng.random(shape) < fraction,
-                         rng.integers(1, 9, shape), 0).astype(np.int32)
+        image = scatter(shape, fraction, 729)
         expected = serial.expand_labels(image, p=2, mode=mode, wrap=wrap)
         actual = parallel.expand_labels(image, p=2, mode=mode, wrap=wrap)
         np.testing.assert_array_equal(actual, expected)

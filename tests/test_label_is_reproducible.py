@@ -29,28 +29,12 @@ import numpy as np
 import pytest
 
 import ncolor
+from images import cells
 
 
-def _image(seed, n=256, k=140):
-    rng = np.random.default_rng(seed)
-    a = np.zeros((n, n), np.int32)
-    for i, (y, x) in enumerate(zip(rng.integers(0, n, k), rng.integers(0, n, k)), 1):
-        a[max(0, y - 7):y + 7, max(0, x - 7):x + 7] = i
-    return a
-
-
-def _disks(seed, n=256, k=200):
-    """Round, touching cells: the shape that varied most before the fix."""
-    rng = np.random.default_rng(seed)
-    a = np.zeros((n, n), np.int32)
-    yy, xx = np.ogrid[:n, :n]
-    for i, (cy, cx, r) in enumerate(zip(rng.integers(0, n, k), rng.integers(0, n, k),
-                                        rng.integers(4, 12, k)), 1):
-        a[(yy - cy) ** 2 + (xx - cx) ** 2 <= r * r] = i
-    return a
-
-
-IMAGES = [_image(0), _image(1), _disks(2), _disks(3)]
+# Cells of about one size, and mixed sizes: the kind that varied most before the fix.
+IMAGES = [cells((256, 256), 140, (7, 8), 0), cells((256, 256), 140, (7, 8), 1),
+          cells((256, 256), 200, (4, 12), 2), cells((256, 256), 200, (4, 12), 3)]
 
 
 @pytest.mark.parametrize("n_threads", [1, 2, 4])

@@ -17,6 +17,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import ncolor
+from images import cells
 from ncolor._backend import Solver, ExpandEngine
 
 
@@ -27,43 +28,14 @@ SUPPORTED_DTYPES = [
 
 
 def _circles_2d(H, W, n, dtype, seed=0):
-    rng = np.random.default_rng(seed)
-    m = np.zeros((H, W), dtype=dtype)
-    info = np.iinfo(dtype)
-    pad_h = max(8, H // 6)
-    pad_w = max(8, W // 6)
-    r_lo = max(2, H // 32)
-    r_hi = max(r_lo + 1, H // 12)
-    for i in range(1, n + 1):
-        if i > info.max:
-            break
-        cy = rng.integers(pad_h, H - pad_h)
-        cx = rng.integers(pad_w, W - pad_w)
-        r = int(rng.integers(r_lo, r_hi))
-        yy, xx = np.ogrid[:H, :W]
-        m[(yy - cy) ** 2 + (xx - cx) ** 2 <= r * r] = i
-    return m
+    r = max(2, H // 32)
+    pad = [max(8, side // 6) - r for side in (H, W)]
+    image = cells([side - 2 * p for side, p in zip((H, W), pad)], n, (r, max(r + 1, H // 12)), seed)
+    return np.pad(image, [(p, p) for p in pad]).astype(dtype)
 
 
 def _balls_3d(D, H, W, n, dtype, seed=0):
-    rng = np.random.default_rng(seed)
-    m = np.zeros((D, H, W), dtype=dtype)
-    info = np.iinfo(dtype)
-    pad_d = max(2, D // 6)
-    pad_h = max(2, H // 6)
-    pad_w = max(2, W // 6)
-    r_lo = 2
-    r_hi = max(r_lo + 1, D // 6)
-    for i in range(1, n + 1):
-        if i > info.max:
-            break
-        cz = rng.integers(pad_d, D - pad_d)
-        cy = rng.integers(pad_h, H - pad_h)
-        cx = rng.integers(pad_w, W - pad_w)
-        r = int(rng.integers(r_lo, r_hi))
-        zz, yy, xx = np.ogrid[:D, :H, :W]
-        m[(zz - cz) ** 2 + (yy - cy) ** 2 + (xx - cx) ** 2 <= r * r] = i
-    return m
+    return cells((D, H, W), n, (2, max(3, D // 6)), seed).astype(dtype)
 
 
 def _is_valid_coloring_2d(colored, mask):

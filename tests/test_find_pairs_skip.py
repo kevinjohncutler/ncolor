@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 import ncolor
+from images import cells
 from ncolor.color import _get_solver
 
 _CASES = [
@@ -25,14 +26,7 @@ _CASES = [
 
 
 def _image(shape, seed):
-    rng = np.random.default_rng(seed)
-    m = np.zeros(shape, np.int32)
-    n = max(3, int(np.prod(shape)) // 250)
-    for lab in range(1, n + 1):
-        c = [rng.integers(0, s) for s in shape]
-        sl = tuple(slice(ci, min(s, ci + 2 + rng.integers(0, 6))) for ci, s in zip(c, shape))
-        m[sl] = lab
-    return m
+    return cells(shape, max(6, int(np.prod(shape)) // 60), (1, 4), seed)
 
 
 def _reference(m, conn, radius, wrap):

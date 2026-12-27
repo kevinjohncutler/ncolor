@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 import ncolor
+from images import cells
 
 
 needs_skimage = pytest.mark.skipif(
@@ -22,27 +23,12 @@ needs_skimage = pytest.mark.skipif(
 
 
 def _make_2d(size, n, seed):
-    rng = np.random.default_rng(seed)
-    m = np.zeros((size, size), dtype=np.uint16)
-    yy, xx = np.ogrid[:size, :size]
     rmax = max(4, size // 12)
-    for i in range(1, n + 1):
-        cy, cx = rng.integers(0, size), rng.integers(0, size)
-        r = int(rng.integers(max(3, rmax // 2), rmax))
-        m[(yy - cy) ** 2 + (xx - cx) ** 2 <= r ** 2] = i
-    return m
+    return cells((size, size), n, (max(3, rmax // 2), rmax), seed).astype(np.uint16)
 
 
 def _make_3d(D, n, seed):
-    rng = np.random.default_rng(seed)
-    m = np.zeros((D, D, D), dtype=np.uint16)
-    zz, yy, xx = np.ogrid[:D, :D, :D]
-    rmax = max(2, D // 8)
-    for i in range(1, n + 1):
-        cz = rng.integers(0, D); cy = rng.integers(0, D); cx = rng.integers(0, D)
-        r = int(rng.integers(2, rmax))
-        m[(zz - cz) ** 2 + (yy - cy) ** 2 + (xx - cx) ** 2 <= r ** 2] = i
-    return m
+    return cells((D, D, D), n, (2, max(2, D // 8)), seed).astype(np.uint16)
 
 
 @needs_skimage

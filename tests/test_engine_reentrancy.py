@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 
 import ncolor
+from images import cells
 
 # The two timing tests below assert that four callers at once beat four
 # in turn. That is structural on a machine with cores to spare, and
@@ -32,11 +33,7 @@ _few_cores = pytest.mark.skipif(
 
 
 def _image(seed, n=384, k=250):
-    rng = np.random.default_rng(seed)
-    a = np.zeros((n, n), np.int32)
-    for i, (y, x) in enumerate(zip(rng.integers(0, n, k), rng.integers(0, n, k)), 1):
-        a[max(0, y - 6):y + 6, max(0, x - 6):x + 6] = i
-    return a
+    return cells((n, n), k, (6, 8), seed)
 
 
 def test_engine_matches_the_module_level_functions():

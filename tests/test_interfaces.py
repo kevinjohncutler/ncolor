@@ -18,6 +18,7 @@ import ncolor
 
 sys.path.insert(0, str(Path(__file__).parent))
 import interface_cases  # noqa: E402
+from images import whole  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 I32, U8, F64 = np.int32, np.uint8, np.float64
@@ -287,7 +288,9 @@ def drift(frames, seed=0):
     for frame in range(frames):
         d = np.sqrt(((grid - points) ** 2).sum(-1))
         near = np.sort(d, -1)
-        yield np.where((near[..., 1] - near[..., 0] < 1.2) | (near[..., 0] > 14), 0, ids[d.argmin(-1)]).astype(I32)
+        image = np.where((near[..., 1] - near[..., 0] < 1.2) | (near[..., 0] > 14), 0, d.argmin(-1) + 1)
+        present = np.unique(image[image > 0])
+        yield np.append(0, ids[present - 1])[whole(image)].astype(I32)
         points = np.clip(points + rng.normal(0, 1.0, points.shape), 0, 119)
         gone = rng.integers(len(ids))
         points[gone], ids[gone] = rng.uniform(0, 120, 2), 111 + frame

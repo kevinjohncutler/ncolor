@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 import ncolor
+from images import cells
 from ncolor._backend import _impl
 
 
@@ -194,8 +195,7 @@ def test_neighbor_radius_outside_storage_range_raises():
 @pytest.mark.parametrize('shape', [(4, 5), (3, 4, 5), (1, 3, 4), (3, 3, 3, 3)])
 @pytest.mark.parametrize('wrap', [False, True])
 def test_wide_soft_neighborhood_matches_exhaustive_offsets(shape, wrap):
-    rng = np.random.default_rng(193)
-    labels = rng.integers(0, 6, size=shape, dtype=np.int32)
+    labels = cells(shape, 12, (.7, 2), 193)
     engine = ncolor.Engine(n_threads=1)
     engine.label(labels, expand=False, format_input=False, wrap=wrap,
                  soft_conn=2, soft_radius=2, split=False)

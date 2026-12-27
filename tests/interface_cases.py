@@ -13,6 +13,7 @@ import numpy as np
 
 import ncolor
 from ncolor._backend import ExpandEngine, _impl
+from images import cut, share_labels
 
 DTYPES = ["uint8", "uint16", "uint32", "uint64", "int8", "int16", "int32", "int64", "float32", "float64"]
 
@@ -53,6 +54,9 @@ def cases():
     for dtype in DTYPES:
         label(small.astype(dtype))
     label(small > 0)
+    for image in (share_labels(flat, 12), cut(flat, 10), share_labels(volume, 12), cut(volume, 8)):
+        label(image)                                     # labels in several pieces
+        label(image, split=False)
     label(small.astype(np.int64) * 10**12)               # beyond int32
     label(small.astype(np.uint64) * np.uint64(10**17))
     for image in (flat, volume, np.zeros((5, 7), np.int32), np.zeros((0, 4), np.int32), np.ones((3, 3), np.int32)):
@@ -90,7 +94,7 @@ def cases():
             colors, n, conflicts = ncolor.color_graph(edges, vertices, return_n=True, return_conflicts=True, **options)
             add("colorGraph", edges, vertices, options=options, colors=colors, n=n, nConflicts=conflicts)
 
-    messy = flat.copy()
+    messy = flat.copy()                                  # with labels in several pieces
     messy[::7] = 0
     messy[messy == 3] = 5
     for options in ({}, {"clean": True}, {"clean": True, "min_area": 30}, {"despur": True}, {"first_seen": True},

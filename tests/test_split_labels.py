@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 import ncolor
-from ncolor import connected_components
+from images import cells, cut, scatter, share_labels
 
 ENGINES = [ncolor.Engine(t) for t in (1, 4)]
 
@@ -12,24 +12,34 @@ def n_colors(image, label, colors):
     return len(np.unique(colors[image == label]))
 
 
-def overlapping_disks(size, count, seed):
-    """Later disks cover earlier ones, which cuts some labels in pieces."""
-    rng = np.random.default_rng(seed)
-    out = np.zeros((size, size), np.int32)
-    y, x = np.ogrid[:size, :size]
-    for i, (cy, cx, r) in enumerate(zip(rng.integers(0, size, count), rng.integers(0, size, count),
-                                        rng.integers(4, 12, count)), 1):
-        out[(y - cy) ** 2 + (x - cx) ** 2 <= r * r] = i
-    return out
+@pytest.mark.parametrize("shape, count, radius", [((512, 512), 900, (4, 12)), ((80, 90), 200, (1, 5)), ((24, 25, 26), 150, (2, 6)),
+                                                  ((1, 40), 12, (1, 4)), ((6, 9, 10, 11), 80, (1, 4))], ids=str)
+@pytest.mark.parametrize("seed", range(2))
+def test_only_the_changes_make_splits(shape, count, radius, seed):
+    """Every split label in these tests is there on purpose."""
+    separate = cells(shape, count, radius, seed)
+    n = int(separate.max())
+    np.testing.assert_array_equal(reference(separate, False), separate)
+    np.testing.assert_array_equal(np.unique(separate), np.arange(n + 1))
+    shared = share_labels(separate, n // 4, seed)
+    assert len(np.unique(shared)) - 1 < n
+    assert reference(ncolor.format_labels(shared).astype(int), False).max() == n
+    gaps = cut(separate, min(5, n // 2), seed)
+    assert reference(ncolor.format_labels(gaps).astype(int), False).max() > len(np.unique(gaps)) - 1
+    spots = scatter(shape, 0.3, seed)
+    assert np.count_nonzero(spots) == spots.max() == len(np.unique(spots)) - 1
 
 
 @pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("seed", range(4))
 def test_split_labels_take_four_colors(engine, seed):
-    image = overlapping_disks(512, 900, seed)
-    colors, n, conflicts = engine.label(image, return_n=True, return_conflicts=True)
-    assert n == 4 and conflicts == 0
-    np.testing.assert_array_equal(colors > 0, image > 0)
+    separate = cells((512, 512), 900, (4, 12), seed)
+    shared = share_labels(separate, 100, seed)
+    assert engine.label(shared, split=False, return_n=True)[1] > 4
+    for image in (separate, shared, cut(separate, 60, seed), cut(shared, 20, seed)):
+        colors, n, conflicts = engine.label(image, return_n=True, return_conflicts=True)
+        assert n == 4 and conflicts == 0
+        np.testing.assert_array_equal(colors > 0, image > 0)
 
 
 @pytest.mark.parametrize("engine", ENGINES)
@@ -45,22 +55,22 @@ def test_five_labels_that_all_touch(engine):
     assert n == 4 and conflicts == 0
 
 
-def test_pieces_equal_separate_labels():
-    image = overlapping_disks(300, 300, 9)
-    pieces = np.zeros_like(image)
-    count = 0
-    for value in np.unique(image)[1:]:
-        found, n = connected_components(image == value)
-        pieces[found > 0] = found[found > 0] + count
-        count += n
-    assert count > len(np.unique(image)) - 1
-    a, n_a = ncolor.label(image, return_n=True)
-    b, n_b = ncolor.label(pieces, return_n=True)
-    assert n_a == n_b
-    # Every piece has one color, and no two that touch share theirs.
-    assert all(n_colors(pieces, v, a) == 1 for v in range(1, count + 1))
-    for lo, hi in ncolor.connect(pieces):
-        assert a[pieces == lo][0] != a[pieces == hi][0]
+@pytest.mark.parametrize("shape, count, radius", [((300, 300), 300, (4, 12)), ((40, 42, 44), 200, (3, 7))], ids=str)
+def test_shared_labels_color_like_separate_ones(shape, count, radius):
+    separate = cells(shape, count, radius, 9)
+    shared = share_labels(separate, 40)
+    colors, n = ncolor.label(shared, return_n=True)
+    assert n == ncolor.label(separate, return_n=True)[1]
+    # Every cell has one color, and no two that touch share theirs.
+    lut = np.zeros(separate.max() + 1, int)
+    lut[separate] = colors
+    np.testing.assert_array_equal(lut[separate], colors)
+    lo, hi = ncolor.connect(separate).T
+    assert (lut[lo] != lut[hi]).all()
+    # The pieces are the cells, under other numbers.
+    pieces, _ = ncolor.split_labels(shared)
+    pairs = np.unique(np.stack([separate.ravel(), pieces.ravel()]), axis=1)
+    assert pairs.shape[1] == separate.max() + 1 == pieces.max() + 1
 
 
 def test_thin_diagonal_cells_stay_whole():
@@ -94,7 +104,7 @@ def test_calls_by_label_keep_labels_whole():
 @pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("options", [{}, {"wrap": True}], ids=str)
 def test_split_labels_gives_the_table(engine, options):
-    image = overlapping_disks(300, 300, 9).astype(np.int64) * 10**12     # any label values
+    image = share_labels(cells((300, 300), 300, (4, 12), 9), 40).astype(np.int64) * 10**12     # any label values
     pieces, source = engine.split_labels(image, **options)
     np.testing.assert_array_equal(source[pieces], image)
     np.testing.assert_array_equal(np.unique(pieces), np.arange(len(source)))
@@ -121,7 +131,7 @@ def test_split_labels_of_nothing():
 
 
 def test_prepared_labels_split_the_same_way():
-    image = overlapping_disks(256, 200, 3)
+    image = share_labels(cells((256, 256), 200, (4, 12), 3), 40)
     for split in (True, False):
         prepared = ncolor.prepare_labels(image, split=split)
         np.testing.assert_array_equal(prepared.color(), ncolor.label(image, split=split))
@@ -151,8 +161,7 @@ def test_a_mask_is_colored_by_its_components():
 
 @pytest.mark.parametrize("shape", [(700, 900), (40, 160, 180)])
 def test_same_pieces_at_every_thread_count(shape):
-    rng = np.random.default_rng(5)
-    image = np.repeat(np.repeat(rng.integers(0, 40, [n // 5 for n in shape]), 5, -1), 5, -2)
+    image = share_labels(cells(shape, int(np.prod(shape)) // 400, (4, 9), 5), 40)
     want = ENGINES[0].label(image)
     np.testing.assert_array_equal(ENGINES[1].label(image), want)
 
@@ -183,6 +192,7 @@ def reference(image, wrap):
 @pytest.mark.parametrize("wrap", [False, True])
 @pytest.mark.parametrize("shape", [(1, 9), (9, 1), (2, 2), (7, 8), (3, 40), (30, 33), (5, 1, 6), (4, 5, 6), (3, 3, 4, 3), (2, 3, 3, 2, 4)])
 def test_pieces_match_the_definition(shape, wrap):
+    """On noise, where labels break up in every possible way."""
     rng = np.random.default_rng(1)
     for kinds in (2, 3, 6):
         for _ in range(12):
@@ -194,6 +204,7 @@ def test_pieces_match_the_definition(shape, wrap):
 @pytest.mark.parametrize("wrap", [False, True])
 @pytest.mark.parametrize("shape", [(300, 400), (30, 60, 70), (6, 20, 30, 40)])
 def test_threads_find_the_same_pieces(shape, wrap):
+    """On noise too: far more pieces to join between threads than cells have."""
     rng = np.random.default_rng(2)
     for kinds in (2, 4, 40):
         image = rng.integers(0, kinds, shape)

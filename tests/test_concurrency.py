@@ -12,6 +12,7 @@ the concurrent stress runs in a SUBPROCESS and the test asserts the child exits
 cleanly. A regression therefore shows up as a normal test failure (non-zero
 return code), not a crashed test session.
 """
+import os
 import subprocess
 import sys
 import textwrap
@@ -29,17 +30,11 @@ _STRESS = textwrap.dedent(
     import sys, threading
     import numpy as np
     import ncolor
-
-    def make(seed, n=1024, k=800):
-        rng = np.random.default_rng(seed)
-        a = np.zeros((n, n), np.int32)
-        ys = rng.integers(0, n, k); xs = rng.integers(0, n, k)
-        for i, (y, x) in enumerate(zip(ys, xs), 1):
-            a[max(0, y - 6):y + 6, max(0, x - 6):x + 6] = i
-        return a
+    sys.path.insert(0, sys.argv[1])
+    from images import cells
 
     THREADS, REPS = 4, 6
-    segs = [make(t) for t in range(THREADS)]
+    segs = [cells((1024, 1024), 800, (6, 8), t) for t in range(THREADS)]
     errs = []
 
     def work(seg):
@@ -65,7 +60,7 @@ _STRESS = textwrap.dedent(
 def test_concurrent_solve_does_not_crash():
     """``label``/``connect`` must survive concurrent calls from many threads."""
     proc = subprocess.run(
-        [sys.executable, "-c", _STRESS],
+        [sys.executable, "-c", _STRESS, os.path.dirname(__file__)],
         capture_output=True,
         timeout=180,
     )
