@@ -109,6 +109,7 @@ does. `cpp/example_standalone.cpp` runs the pipeline from plain C++; see
 | `clique_lb.hpp`, `work_budget.hpp` | Clique lower bound on the number of colors; the work limit every search charges to |
 | `kempe_sa.hpp` | Separately exposed Kempe-chain simulated annealing refinement |
 | `soft_color.hpp` | Corners first (four cells at a point get four colors if possible), then soft-edge local search (ILS + triangle weights), which remembers the Kempe chains it ruled out |
+| `blocks.hpp` | Colors graphs of 60,000 or more cells in blocks of neighboring cells, many at once, with the code above. Color names are swapped within blocks so that they go together, and blocks shifted by half settle what still clashes. If that fails, the graph is colored whole. The blocks depend on the graph alone, so the coloring does not depend on the thread count |
 | `recolor.hpp` | Keeps an earlier coloring on a changed graph: repair, then the smallest Kempe swaps, then a short `evict.hpp` search |
 | `engine.hpp` | `Solver` and `ExpandEngine`, the option structs, and input checks |
 | `ncolor_c.h`, `ncolor_c.cpp` | C interface, also the WebAssembly entry points |

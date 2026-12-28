@@ -16,6 +16,7 @@
 #include "clique_lb.hpp"
 #include "color.hpp"
 #include "soft_color.hpp"
+#include "blocks.hpp"
 #include "format_labels.hpp"
 #include "picker.hpp"
 #include "cc_label.hpp"
@@ -660,6 +661,93 @@ static void check_ruled_out_chains() {
     assert(flips > 100);
 }
 
+// Blocks far smaller than those in use, so that much happens where they meet.
+static void check_blocks() {
+    // Names are the cheapest of all ways to hand them out.
+    std::mt19937 dice(5);
+    for (int k = 2; k <= 5; ++k) for (int round = 0; round < 50; ++round) {
+        std::vector<int64_t> cost(static_cast<size_t>(k * k));
+        for (int64_t& c : cost) c = dice() % 20;
+        auto price = [&](const std::vector<uint8_t>& names) {
+            int64_t sum = 0;
+            for (int c = 0; c < k; ++c) sum += cost[c * k + names[c]];
+            return sum;
+        };
+        std::vector<uint8_t> names(static_cast<size_t>(k));
+        std::iota(names.begin(), names.end(), uint8_t{0});
+        int64_t least = price(names);
+        while (std::next_permutation(names.begin(), names.end())) least = std::min(least, price(names));
+        std::vector<uint8_t> found = cheapest_names(cost, k);
+        assert(price(found) == least);
+        std::sort(found.begin(), found.end());
+        std::iota(names.begin(), names.end(), uint8_t{0});
+        assert(found == names);
+    }
+    std::mt19937 rng(11);
+    ForkJoinPool one(1), four(4);
+    int cut = 0, walked = 0;
+    for (int round = 0; round < 60; ++round) {
+        // Vertices on a line with neighbors up to ``reach`` away, under shuffled numbers in every other round.
+        const int32_t n = 200 + static_cast<int32_t>(rng() % 1500), reach = 2 + round % 7;
+        const int n_colors = 4 + round % 4;
+        std::vector<int32_t> name(static_cast<size_t>(n));
+        std::iota(name.begin(), name.end(), 0);
+        if (round % 2) std::shuffle(name.begin(), name.end(), rng);
+        std::vector<int32_t> a[2], b[2], ip, ix, sp, sx;
+        for (int32_t u = 0; u < n; ++u) for (int32_t v = u + 1; v <= std::min(n - 1, u + reach); ++v) {
+            const uint32_t kind = rng() % 4;
+            if (kind > 1) continue;
+            a[kind].push_back(name[u]);
+            b[kind].push_back(name[v]);
+        }
+        build_csr_from_pairs(a[0].data(), b[0].data(), n, static_cast<int32_t>(a[0].size()), ip, ix);
+        build_csr_from_pairs(a[1].data(), b[1].data(), n, static_cast<int32_t>(a[1].size()), sp, sx);
+        std::vector<float> weights;
+        compute_triangle_weights(n, sp.data(), sx.data(), weights);
+
+        const BlockPlan plan = plan_blocks({{ip, ix}, {sp, sx}}, n, four, 60);
+        assert(plan_blocks({{ip, ix}}, n, four, n / 2 + 1).blocks == 0);
+        if (!plan) continue;
+        ++cut;
+        walked += !plan.order.empty();
+        assert(plan.begin(0) == 0 && plan.begin(plan.blocks) == n && plan.middle(0) == 0 && plan.middle(plan.blocks + 1) == n);
+        for (int i = 0; i <= plan.blocks; ++i) assert(plan.middle(i) <= plan.middle(i + 1));
+        for (int32_t v = 0; v < n; ++v) {
+            assert(plan.vertex(plan.where(v)) == v);
+            assert(plan.begin(plan.block(v)) <= v && v < plan.begin(plan.block(v) + 1));
+        }
+
+        std::vector<uint8_t> colors, same;
+        const int used = pick_coloring_in_blocks(plan, n_colors, 30, 10, ip, ix, colors, four);
+        assert(pick_coloring_in_blocks(plan, n_colors, 30, 10, ip, ix, same, one) == used && colors == same);
+        if (!used) continue;
+        assert(!has_conflict_csr(ip.data(), ix.data(), n, colors.data()));
+        assert(*std::max_element(colors.begin(), colors.end()) == used && *std::min_element(colors.begin(), colors.end()) == 1);
+
+        std::vector<int32_t> corners[2], rows[2], mark(static_cast<size_t>(n), -1);
+        rows[0].push_back(0);
+        const bool clash = add_corners(0, n, ip, ix, sp, sx, colors, rows[0], corners[0], mark);
+        assert(add_corners_in_blocks(plan, ip, ix, sp, sx, colors, rows[1], corners[1], four) == clash);
+        assert(rows[0] == rows[1] && corners[0] == corners[1]);
+
+        // Vertices that hold still do, and the rest stays valid around them.
+        std::vector<uint8_t> fixed(static_cast<size_t>(n)), moved = colors;
+        for (uint8_t& f : fixed) f = rng() % 5 == 0;
+        const int palette = std::max(used, n_colors);
+        const double before = soft_total_penalty(colors.data(), n, sp.data(), sx.data(), weights.data());
+        soft_local_search(moved.data(), n, ip.data(), ix.data(), sp.data(), sx.data(), weights.data(), palette, fixed.data());
+        assert(!has_conflict_csr(ip.data(), ix.data(), n, moved.data()));
+        assert(soft_total_penalty(moved.data(), n, sp.data(), sx.data(), weights.data()) <= before);
+        for (int32_t v = 0; v < n; ++v) assert(!fixed[v] || moved[v] == colors[v]);
+
+        const double left = settle_soft_edges_in_blocks(plan, colors, ip, ix, sp, sx, weights, palette, four);
+        assert(left == settle_soft_edges_in_blocks(plan, same, ip, ix, sp, sx, weights, palette, one) && colors == same);
+        assert(left == soft_total_penalty(colors.data(), n, sp.data(), sx.data(), nullptr));
+        assert(!has_conflict_csr(ip.data(), ix.data(), n, colors.data()));
+    }
+    assert(cut > 30 && walked > 10);
+}
+
 static void check_feature_transfers() {
     ForkJoinPool pool(4);
     const std::vector<int64_t> shape{13, 17, 19};
@@ -1103,6 +1191,7 @@ int main() {
     check_search_coloring();
     check_too_few_colors();
     check_corner_colors();
+    check_blocks();
     check_work_budget();
     check_fast_spurs();
     check_thin_spur_allocations();

@@ -13,7 +13,7 @@ import numpy as np
 
 import ncolor
 from ncolor._backend import ExpandEngine, _impl
-from images import cut, share_labels
+from images import cut, scatter, share_labels
 
 DTYPES = ["uint8", "uint16", "uint32", "uint64", "int8", "int16", "int32", "int64", "float32", "float64"]
 
@@ -77,6 +77,7 @@ def cases():
         label(volume, **options)
     label(torus, wrap=True)
     label(torus, wrap=True, expand_mode="standard")
+    label(scatter((680, 680), 0.15))                     # 69,000 cells, colored in blocks
 
     prepared = ncolor.prepare_labels(flat, conn=2)
     for n in (4, 6):

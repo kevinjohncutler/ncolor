@@ -47,6 +47,7 @@ The pieces, in pipeline order:
 | `color.hpp` | CSR construction, BFS / greedy coloring, repair, conflict check |
 | `picker.hpp` | the coloring picker that `label` and `color_graph` run: a greedy pass, then one color less at a time by a few independent searches (`evict.hpp`), down to a lower bound (`clique_lb.hpp`) or a proof that no fewer will do (`too_few.hpp`) |
 | `soft_color.hpp` | after the hard coloring: keep cells that meet at a corner apart, then a soft-constraint local search |
+| `blocks.hpp` | runs both on a large graph in blocks of neighboring cells, many at once, and joins the blocks |
 | `recolor.hpp` | carries an earlier coloring over to a changed graph, for time series and simulations |
 | `delete_spurs.hpp`, `delete_spurs_labels.hpp`, `fast_despur.hpp` | spur and thin-bridge removal |
 | `geometry.hpp`, `intrinsics.hpp` | Graph adjacency helpers; portable bit intrinsics |

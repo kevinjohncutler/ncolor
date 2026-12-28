@@ -91,7 +91,7 @@ inline double soft_at_color(
 }
 
 // One pass of single-vertex greedy first-improvement. Returns true if
-// any move was applied.
+// any move was applied. Vertices marked in ``fixed`` (optional) keep their color.
 template <size_t PaletteSize>
 inline bool single_vertex_pass_impl(
     uint8_t* colors, int32_t N,
@@ -99,7 +99,8 @@ inline bool single_vertex_pass_impl(
     const int32_t* soft_indptr, const int32_t* soft_indices,
     const float* soft_weights,
     int n_colors,
-    double& penalty)
+    double& penalty,
+    const uint8_t* fixed = nullptr)
 {
     bool improved = false;
     std::bitset<256> all256;
@@ -107,6 +108,7 @@ inline bool single_vertex_pass_impl(
     const uint64_t all64 = n_colors >= 63 ? ~uint64_t{1}
         : ((uint64_t{1} << (n_colors + 1)) - 1u) & ~uint64_t{1};
     for (int32_t u = 0; u < N; ++u) {
+        if (fixed && fixed[u]) continue;
         const uint8_t cur_c = colors[u];
         // Candidate colors exclude the current color and every hard
         // neighbor's color. Skip before any soft work when none remain.
@@ -158,13 +160,14 @@ inline bool single_vertex_pass(
     const int32_t* soft_indptr, const int32_t* soft_indices,
     const float* soft_weights,
     int n_colors,
-    double& penalty)
+    double& penalty,
+    const uint8_t* fixed = nullptr)
 {
     if (n_colors < 64)
         return single_vertex_pass_impl<64>(colors, N, hard_indptr, hard_indices,
-            soft_indptr, soft_indices, soft_weights, n_colors, penalty);
+            soft_indptr, soft_indices, soft_weights, n_colors, penalty, fixed);
     return single_vertex_pass_impl<256>(colors, N, hard_indptr, hard_indices,
-        soft_indptr, soft_indices, soft_weights, n_colors, penalty);
+        soft_indptr, soft_indices, soft_weights, n_colors, penalty, fixed);
 }
 
 // Remembers which Kempe chains were ruled out, so that each is walked again only
@@ -254,6 +257,9 @@ private:
 //
 // ``ruled_out`` (optional) carries over from pass to pass, and changes only the
 // time: 83% of the walks on dense 3D tissue would repeat one that hit the cap.
+//
+// ``fixed`` (optional) marks vertices that keep their color. A chain that
+// reaches one cannot flip, and is ruled out like one that is too large.
 inline bool kempe_chain_pass(
     uint8_t* colors, int32_t N,
     const int32_t* hard_indptr, const int32_t* hard_indices,
@@ -266,7 +272,8 @@ inline bool kempe_chain_pass(
     int32_t& stamp_counter,
     const std::vector<int32_t>* stuck_worklist = nullptr,
     int max_chain_size = 64,
-    RuledOutChains* ruled_out = nullptr)
+    RuledOutChains* ruled_out = nullptr,
+    const uint8_t* fixed = nullptr)
 {
     if ((int32_t)visited_stamp.size() < N) visited_stamp.assign(N, 0);
     bool improved = false;
@@ -277,6 +284,7 @@ inline bool kempe_chain_pass(
         ? (int32_t)stuck_worklist->size() : N;
     for (int32_t i = 0; i < n_iter; ++i) {
         const int32_t u = stuck_worklist ? (*stuck_worklist)[i] : i;
+        if (fixed && fixed[u]) continue;
         const uint8_t cur_c = colors[u];
         if (soft_at_color(u, cur_c, colors, soft_indptr,
                            soft_indices, soft_weights) == 0.0) continue;
@@ -298,7 +306,7 @@ inline bool kempe_chain_pass(
             visited_stamp[u] = stamp_counter;
             bool chain_too_large = false;
             int32_t known = -1;     // a vertex of a chain known to be too large
-            for (size_t qi = 0; qi < bfs_queue.size() && known < 0; ++qi) {
+            for (size_t qi = 0; qi < bfs_queue.size() && known < 0 && !chain_too_large; ++qi) {
                 if ((int)bfs_queue.size() > max_chain_size) {
                     chain_too_large = true; break;
                 }
@@ -319,6 +327,10 @@ inline bool kempe_chain_pass(
                         }
                         visited_stamp[w] = stamp_counter;
                         bfs_queue.push_back(w);
+                        if (fixed && fixed[w]) {
+                            chain_too_large = true;
+                            break;
+                        }
                     }
                 }
             }
@@ -453,12 +465,15 @@ struct SoftXorshift32 {
 //            move together under any single-chain flip — a different
 //            initial coloring is needed to split them).
 // ``n_restarts`` caps the restart budget (0 = no restarts; default 4).
+// Vertices marked in ``fixed`` (optional) keep their color. Restarts do not
+// respect that, so there are none.
 inline double soft_local_search(
     uint8_t* colors, int32_t N,
     const int32_t* hard_indptr, const int32_t* hard_indices,
     const int32_t* soft_indptr, const int32_t* soft_indices,
     const float* soft_weights,
     int n_colors,
+    const uint8_t* fixed = nullptr,
     int max_passes = 50,
     int n_restarts = 4,
     uint32_t restart_seed = 0xC0FFEE5Au,
@@ -470,7 +485,7 @@ inline double soft_local_search(
     // address hundreds of residual conflicts). Restarts are designed to
     // escape *tight, small* local optima like the logo K_4 cluster; on
     // big graphs they're a perf tax with low ROI. Skip by default.
-    if (N > restart_max_N) n_restarts = 0;
+    if (N > restart_max_N || fixed) n_restarts = 0;
     // A one-color palette leaves the search no move to make: every
     // vertex already sits on the only color there is. Bail before the
     // restart loop, whose "draw a color != cu" rejection sampling
@@ -503,7 +518,7 @@ inline double soft_local_search(
                 sv_improved = single_vertex_pass(
                     colors, N, hard_indptr, hard_indices,
                     soft_indptr, soft_indices, soft_weights,
-                    n_colors, pen);
+                    n_colors, pen, fixed);
             }
             if (pen == 0.0) break;
             stuck_worklist.clear();
@@ -519,7 +534,7 @@ inline double soft_local_search(
                 soft_indptr, soft_indices, soft_weights,
                 n_colors, pen,
                 visited_stamp, bfs_queue, stamp,
-                &stuck_worklist, /*max_chain_size=*/64, ruled_out.get());
+                &stuck_worklist, /*max_chain_size=*/64, ruled_out.get(), fixed);
             if (!kempe_improved) break;
         }
     };
@@ -697,31 +712,19 @@ inline void build_soft_csr(
     }
 }
 
-// Settle the soft edges of a valid hard coloring. Corners come first: where
-// four cells meet at a point, the two that face each other across it share both
-// others as hard neighbors. If such a pair has one color, look for a coloring
-// in which none do, as if they were hard edges. With this many colors there may
-// be none, or none that is quick to find; then the coloring stays as it was.
-// soft_local_search improves the rest, without giving up what was found.
-// ``corners`` false skips that step, which starts over: a coloring that was
-// chosen for contrast, or kept from an earlier image, only gets small changes.
-// Returns the number of soft edges left with one color at both ends.
-inline double settle_soft_edges(
-    std::vector<uint8_t>& colors, int32_t N,
-    const std::vector<int32_t>& hard_indptr, const std::vector<int32_t>& hard_indices,
+// Rows lo..hi of the hard graph with the corner pairs added: where four cells meet
+// at a point, the two that face each other across it share both others as hard
+// neighbors. Neighbors are in ascending order, since the search follows it and
+// the soft edges come in any order. ``ip`` and ``ix`` are appended to, and ``mark``
+// is scratch with a -1 per vertex at first. Returns whether such a pair has one color.
+inline bool add_corners(
+    int32_t lo, int32_t hi, const std::vector<int32_t>& hard_indptr, const std::vector<int32_t>& hard_indices,
     const std::vector<int32_t>& soft_indptr, const std::vector<int32_t>& soft_indices,
-    const std::vector<float>& soft_weights, int n_colors, ForkJoinPool& pool, bool corners = true)
+    const std::vector<uint8_t>& colors, std::vector<int32_t>& ip, std::vector<int32_t>& ix, std::vector<int32_t>& mark)
 {
-    if (!corners)
-        return soft_local_search(colors.data(), N, hard_indptr.data(), hard_indices.data(),
-                                 soft_indptr.data(), soft_indices.data(), soft_weights.data(), n_colors);
-    // The hard graph with the corner pairs added, neighbors in ascending order:
-    // the search follows it, and the soft edges come in any order.
-    std::vector<int32_t> ip{0}, ix, mark(static_cast<size_t>(N), -1);
-    ip.reserve(static_cast<size_t>(N) + 1);
-    ix.reserve(hard_indices.size() + soft_indices.size());
     bool clash = false;
-    for (int32_t u = 0; u < N; ++u) {
+    for (int32_t u = lo; u < hi; ++u) {
+        const std::ptrdiff_t row = static_cast<std::ptrdiff_t>(ix.size());
         for (int32_t j = hard_indptr[u]; j < hard_indptr[u + 1]; ++j) {
             mark[hard_indices[j]] = u;
             ix.push_back(hard_indices[j]);
@@ -735,15 +738,39 @@ inline double settle_soft_edges(
             ix.push_back(v);
             clash |= colors[u] == colors[v];
         }
-        std::sort(ix.begin() + ip.back(), ix.end());
+        std::sort(ix.begin() + row, ix.end());
         ip.push_back(static_cast<int32_t>(ix.size()));
     }
+    return clash;
+}
 
-    bool apart = !clash;
-    if (clash) {
+// Work to spend on keeping the corners of N cells apart.
+inline int64_t corner_work(int32_t N) { return 2 * WORK_PER_MS + int64_t{500} * N; }
+
+// Settle the soft edges of a valid hard coloring. Corners come first: if a
+// corner pair has one color, look for a coloring in which none do, as if they
+// were hard edges. With this many colors there may be none, or none that is
+// quick to find; then the coloring stays as it was.
+// soft_local_search improves the rest, without giving up what was found.
+// ``corners`` false skips that step, which starts over: a coloring that was
+// chosen for contrast, or kept from an earlier image, only gets small changes.
+// Returns the number of soft edges left with one color at both ends.
+inline double settle_soft_edges(
+    std::vector<uint8_t>& colors, int32_t N,
+    const std::vector<int32_t>& hard_indptr, const std::vector<int32_t>& hard_indices,
+    const std::vector<int32_t>& soft_indptr, const std::vector<int32_t>& soft_indices,
+    const std::vector<float>& soft_weights, int n_colors, ForkJoinPool& pool, bool corners = true)
+{
+    if (!corners)
+        return soft_local_search(colors.data(), N, hard_indptr.data(), hard_indices.data(),
+                                 soft_indptr.data(), soft_indices.data(), soft_weights.data(), n_colors);
+    std::vector<int32_t> ip{0}, ix, mark(static_cast<size_t>(N), -1);
+    ip.reserve(static_cast<size_t>(N) + 1);
+    ix.reserve(hard_indices.size() + soft_indices.size());
+    bool apart = !add_corners(0, N, hard_indptr, hard_indices, soft_indptr, soft_indices, colors, ip, ix, mark);
+    if (!apart) {
         const SmallestLast last(ip.data(), ix.data(), N);
-        const int64_t work = 2 * WORK_PER_MS + int64_t{500} * N;
-        apart = search_coloring(ip.data(), ix.data(), N, n_colors, last, work, pool, N >= 500, colors);
+        apart = search_coloring(ip.data(), ix.data(), N, n_colors, last, corner_work(N), pool, N >= 500, colors);
     }
     return soft_local_search(colors.data(), N, (apart ? ip : hard_indptr).data(), (apart ? ix : hard_indices).data(),
                              soft_indptr.data(), soft_indices.data(), soft_weights.data(), n_colors);

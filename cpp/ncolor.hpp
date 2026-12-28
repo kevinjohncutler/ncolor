@@ -35,6 +35,7 @@
 #include "picker.hpp"
 #include "recolor.hpp"
 #include "soft_color.hpp"
+#include "blocks.hpp"
 #include "delete_spurs.hpp"
 #include "delete_spurs_labels.hpp"
 #include "fast_despur.hpp"

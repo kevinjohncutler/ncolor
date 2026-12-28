@@ -1209,16 +1209,15 @@ public:
         if (N > 0) {
             // Keep topology in the snapshot. Only the coloring belongs
             // to the engine, allowing concurrent readers.
-            used = pick_coloring(N, static_cast<int32_t>(prepared.src.size()),
-                n_colors, max_depth, 10, -1,
+            const bool weighted = prepared.weight_objective != 0;
+            used = pick_(N, n_colors, max_depth, 10, -1,
                 prepared.edge_weights.empty() ? nullptr : prepared.edge_weights.data(),
                 palette.empty() ? nullptr : palette.data(), prepared.weight_objective,
-                prepared.indptr, prepared.indices, prepared.src, prepared.dst,
-                colors_, last_n_conflicts_, pool_->pool);
+                prepared.indptr, prepared.indices, prepared.src, prepared.dst);
             if (!prepared.soft_indices.empty()) {
-                n_soft_violations_last_ = settle_soft_edges(colors_, N, prepared.indptr, prepared.indices,
+                n_soft_violations_last_ = settle_(N, prepared.indptr, prepared.indices,
                     prepared.soft_indptr, prepared.soft_indices, prepared.soft_weights,
-                    prepared.weight_objective ? used : std::max(used, n_colors), pool_->pool, prepared.weight_objective == 0);
+                    weighted ? used : std::max(used, n_colors), !weighted);
                 used = densify_colors(colors_, N);
             }
         }
@@ -1357,7 +1356,7 @@ private:
 
             const bool kept = previous.given && keep_colors_(N, n_colors, previous, /*by_vertex=*/true);
             n_used = kept ? palette_size_(N)
-                : solve_coloring_(N, M, n_colors, max_depth, rand_period,
+                : solve_coloring_(N, n_colors, max_depth, rand_period,
                                   color_mode);
             stage("color");
 
@@ -1395,9 +1394,39 @@ private:
     // colors only move where that helps at once, so they never start over.
     // Neither do weighted ones, which also stay with the colors they use.
     double settle_soft_(int32_t N, int n_used, int n_colors, bool kept, bool weighted = false) {
-        return settle_soft_edges(colors_, N, indptr_, indices_, soft_indptr_, soft_indices_, soft_weights_,
-                                 weighted && !kept ? n_used : std::max(n_used, n_colors), pool_->pool,
-                                 !kept && !weighted);
+        return settle_(N, indptr_, indices_, soft_indptr_, soft_indices_, soft_weights_,
+                       weighted && !kept ? n_used : std::max(n_used, n_colors), !kept && !weighted);
+    }
+
+    // Color a graph into colors_, in blocks if it is large; see blocks.hpp.
+    // Colors chosen for contrast depend on all that were chosen before, and
+    // ``max_depth`` 1 limits their number for the graph as a whole.
+    int pick_(int32_t N, int n_colors, int max_depth, int rand_period, int color_mode,
+              const double* edge_weights, const double* de_table, int weight_obj,
+              const std::vector<int32_t>& indptr, const std::vector<int32_t>& indices,
+              const std::vector<int32_t>& src, const std::vector<int32_t>& dst) {
+        if (weight_obj == 0 && max_depth > 1) if (const BlockPlan plan = plan_blocks({{indptr, indices}}, N, pool_->pool)) {
+            last_n_conflicts_ = 0;
+            if (const int used = pick_coloring_in_blocks(plan, n_colors, max_depth, rand_period,
+                                                         indptr, indices, colors_, pool_->pool)) return used;
+        }
+        return pick_coloring(N, static_cast<int32_t>(src.size()), n_colors, max_depth, rand_period, color_mode,
+                             edge_weights, de_table, weight_obj, indptr, indices, src, dst,
+                             colors_, last_n_conflicts_, pool_->pool);
+    }
+
+    // Improve what pick_() colored, in blocks if the graph is large. Cells that
+    // nearly touch belong in one block too, so these are not the same blocks.
+    // ``fresh`` is false for colors that were not free to choose.
+    double settle_(int32_t N, const std::vector<int32_t>& indptr, const std::vector<int32_t>& indices,
+                   const std::vector<int32_t>& soft_indptr, const std::vector<int32_t>& soft_indices,
+                   const std::vector<float>& soft_weights, int n_colors, bool fresh) {
+        if (fresh)
+            if (const BlockPlan plan = plan_blocks({{indptr, indices}, {soft_indptr, soft_indices}}, N, pool_->pool))
+                return settle_soft_edges_in_blocks(plan, colors_, indptr, indices, soft_indptr, soft_indices,
+                                                   soft_weights, n_colors, pool_->pool);
+        return settle_soft_edges(colors_, N, indptr, indices, soft_indptr, soft_indices, soft_weights,
+                                 n_colors, pool_->pool, fresh);
     }
 
     // Fill colors_ from ``previous`` and repair it. False if that failed.
@@ -1955,7 +1984,7 @@ private:
             // 4. Coloring; see picker.hpp.
             const bool kept = !prepared && opt.previous.given &&
                 keep_colors_(N, n_colors, opt.previous);
-            n_used = prepared ? (N > 0 ? 1 : 0) : kept ? palette_size_(N) : solve_coloring_(N, M, n_colors, max_depth, rand_period,
+            n_used = prepared ? (N > 0 ? 1 : 0) : kept ? palette_size_(N) : solve_coloring_(N, n_colors, max_depth, rand_period,
                                      color_mode, edge_weights_ptr, de_ptr, wobj);
             stage("color");
 
@@ -2253,19 +2282,15 @@ private:
         }
     }
 
-    // The picker itself lives in picker.hpp (no Python dependency); this
-    // forwards the Solver's CSR, edge list, and color buffer.
-    int solve_coloring_(int32_t N, int32_t M, int n_colors,
+    // pick_() on the Solver's own graph.
+    int solve_coloring_(int32_t N, int n_colors,
                         int max_depth, int rand_period,
                         int color_mode,
                         const double* edge_weights = nullptr,
                         const double* de_table = nullptr,
                         int weight_obj = 0) {
-        return pick_coloring(
-            N, M, n_colors, max_depth, rand_period, color_mode,
-            edge_weights, de_table, weight_obj,
-            indptr_, indices_, src_idx_, dst_idx_,
-            colors_, last_n_conflicts_, pool_->pool);
+        return pick_(N, n_colors, max_depth, rand_period, color_mode, edge_weights, de_table, weight_obj,
+                     indptr_, indices_, src_idx_, dst_idx_);
     }
 
     // Apply the color LUT to ``expanded[i]``: bg pixels (bg_mask_[i]==1)

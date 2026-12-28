@@ -7,6 +7,15 @@ and versions follow [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Images with 60,000 or more cells are colored in blocks, on all cores. This
+  step used one core before. An image of 8192 by 8192 pixels with 1.9 million
+  cells takes 1.1 s instead of 6.9 s with 16 threads (Apple M1 Ultra). Such
+  images can get other colors than in 2.5.0. The colors still depend on
+  neither the number of threads nor the machine. Smaller images get the same
+  colors as before, and so do colorings with `weight_objective` or `previous`.
+
 ## [2.5.0] - 2026-12-26
 
 ### Added
