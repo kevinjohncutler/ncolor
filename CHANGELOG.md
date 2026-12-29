@@ -7,6 +7,8 @@ and versions follow [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-29
+
 ### Changed
 
 - Images with 60,000 or more cells are colored in blocks, on all cores. This
